@@ -6,7 +6,11 @@ const root = path.resolve(__dirname, "..");
 async function runTest(run) {
   const server = http
     .createServer((req, res) => {
-      let file = req.url.slice(1).replace(/^vizir\//, "") || "index.html";
+      let file =
+        req.url
+          .split("?")[0]
+          .slice(1)
+          .replace(/^vizir\//, "") || "index.html";
       if (
         !/^(?:(icons|vendor)\/)?[a-zA-Z0-9._-]+$/.test(file) ||
         file.includes("..") ||
@@ -107,10 +111,10 @@ runTest(async (page) => {
     }, 100);
     frame.style.visibility = "hidden";
   });
-  if (process.argv.includes("--masked")) {
+  if (process.argv.includes("--masked") || process.argv.includes("--hidden")) {
     // Focused Safari simulation. Release both sets of genuine ICE candidates
     // together to isolate the stats check from same-machine UDP timing.
-    await a.evaluate(() => {
+    await a.evaluate((both) => {
       for (const win of [window, frame.contentWindow]) {
         const proto = win.RTCPeerConnection.prototype;
         const remote = proto.setRemoteDescription,
@@ -118,10 +122,13 @@ runTest(async (page) => {
         proto.getStats = async function () {
           const stats = new Map(await get.call(this));
           for (const [key, record] of stats)
-            if (record.type === "remote-candidate")
+            if (
+              record.type === "remote-candidate" ||
+              (both && record.type === "local-candidate")
+            )
               stats.set(key, {
                 ...record,
-                address: "peer.local",
+                address: both ? undefined : "peer.local",
                 ip: undefined,
               });
           return stats;
@@ -153,7 +160,7 @@ runTest(async (page) => {
           }
         };
       }
-    });
+    }, process.argv.includes("--hidden"));
   }
   const b = a.frames()[1];
   b.click = (sel) => b.evaluate((s) => document.querySelector(s).click(), sel);
@@ -239,6 +246,11 @@ runTest(async (page) => {
   await b.click("#state");
   const stats = await b.innerText("dl");
   console.log(stats);
+  if (process.argv.includes("--hidden")) {
+    assert.match(stats, /Скрыт → Скрыт/);
+    assert.match(stats, /SDP → SDP/);
+  }
+  assert.match(stats, /Видеоканал открыт/);
   assert.match(stats, /host\/udp → host\/udp/);
   assert.match(stats, /Получает кадры/);
   assert.match(stats, /Оба адреса проверены|Сверено по двум iPhone/);

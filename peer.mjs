@@ -1,4 +1,6 @@
 import {
+  RELEASE,
+  mismatch,
   encode,
   inspectRoute,
   makeProof,
@@ -9,6 +11,12 @@ import {
 const connected = (p) =>
   ["connected", "completed"].includes(p.iceConnectionState);
 const lost = "Соединение прервано. Проверьте Wi-Fi и создайте новую сессию.";
+const reasons = {
+  protocol: "Проверьте версии приложения и этап обмена.",
+  route: "Не удалось подтвердить локальную сеть.",
+  video: "Не удалось согласовать параметры видео.",
+  camera: "Источник видео недоступен.",
+};
 export class Peer {
   constructor(camera, sid, events) {
     Object.assign(this, { camera, sid, events, lastAck: 0 });
@@ -23,18 +31,15 @@ export class Peer {
       id: 0,
       ordered: true,
     }));
-    channel.onmessage = (e) => {
-      if (e.data === sid) this.lastAck = performance.now();
-      else if (typeof e.data === "string" && e.data.startsWith("P21|")) {
-        try {
-          if (e.data.length > 190 || this.remoteProof) throw Error();
-          const value = JSON.parse(e.data.slice(4));
-          if (!Array.isArray(value)) throw Error();
-          this.remoteProof = value;
-        } catch {
-          this.fail("Неверное подтверждение сети. Обновите оба устройства.");
-        }
-      } else this.negotiate(e.data).catch((e) => this.fail(e.message));
+    this.stage("Установка ICE");
+    let queue = Promise.resolve();
+    channel.onmessage = ({ data }) => {
+      queue = queue
+        .then(() => this.receive(data))
+        .catch((e) => {
+          this.failureCode = "protocol";
+          this.fail(e.message);
+        });
     };
     channel.onclose = () => this.fail(lost);
     p.ontrack = (e) => {
@@ -56,17 +61,109 @@ export class Peer {
       }
     };
   }
-  fail(msg) {
-    if (!this.closed) {
-      this.close();
-      this.events.error(msg);
+  stage(name) {
+    if (this.closed || this.phase === name) return;
+    this.phase = name;
+    this.events.stage?.(name);
+  }
+  send(kind, data = null) {
+    if (!this.closed && this.channel.readyState === "open")
+      this.channel.send(JSON.stringify([RELEASE, this.sid, kind, data]));
+  }
+  async receive(raw) {
+    if (this.closed) return;
+    const cap = 80000;
+    if (raw instanceof Blob && raw.size <= cap) raw = await raw.arrayBuffer();
+    if (this.closed) return;
+    if (raw instanceof ArrayBuffer && raw.byteLength <= cap)
+      raw = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    if (typeof raw !== "string" || raw.length > cap)
+      throw Error("Некорректный формат сообщения канала данных.");
+    if (raw.startsWith("P21|") || raw === this.sid || raw.startsWith("v=0"))
+      throw Error(mismatch);
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      throw Error("Не удалось прочитать сообщение второго iPhone.");
+    }
+    if (!Array.isArray(msg) || msg.length !== 4 || msg[0] !== RELEASE)
+      throw Error(mismatch);
+    const [, session, kind, data] = msg;
+    if (session !== this.sid)
+      throw Error("Получено сообщение от другого сеанса.");
+    switch (kind) {
+      case "stop": {
+        const reason = reasons[data];
+        this.fail(
+          "Второй iPhone остановил подключение. " +
+            (typeof reason === "string"
+              ? reason
+              : "Проверьте диагностику на нём."),
+          false,
+        );
+        return;
+      }
+      case "proof":
+        if (!Array.isArray(data) || data.length !== 5 || raw.length > 300)
+          throw Error("Неверное подтверждение сети.");
+        if (
+          this.remoteProof &&
+          JSON.stringify(data) !== JSON.stringify(this.remoteProof)
+        )
+          throw Error("Сведения о выбранной сети изменились.");
+        this.remoteProof = data;
+        return;
+      case "beat":
+        if (data !== null) throw Error("Некорректный сигнал проверки связи.");
+        this.lastAck = performance.now();
+        return;
+      case "ready":
+        if (data !== null) throw Error("Неверное подтверждение видеоканала.");
+        this.remoteReady = true;
+        return;
+      case "offer":
+      case "answer":
+        if (kind !== (this.camera ? "answer" : "offer"))
+          throw Error(
+            "Роли устройств не совпадают. Выберите камеру и монитор.",
+          );
+        if (
+          typeof data !== "string" ||
+          data.length > 65536 ||
+          !data.startsWith("v=0\r\n")
+        )
+          throw Error("Не удалось прочитать параметры видеопотока.");
+        if (this.pendingVideo || this.received) {
+          if (data === (this.pendingVideo || this.received)) return;
+          throw Error("Получены разные описания видео для одного сеанса.");
+        }
+        // Only poll() may apply the queued description, after both route
+        // checks, a recent heartbeat, and completion of the local offer.
+        this.pendingVideo = data;
+        return;
+      default:
+        throw Error("Неизвестный тип сообщения второго iPhone.");
     }
   }
-  close() {
+  fail(msg, notify = true) {
+    if (this.closed) return;
+    const beforeVideo = !this.live && this.channel.readyState === "open";
+    if (notify && beforeVideo) {
+      try {
+        this.send("stop", this.failureCode || "route");
+      } catch {}
+    }
+    this.close(notify && beforeVideo);
+    this.events.error(msg);
+  }
+  close(drain = false) {
+    if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
     clearTimeout(this.deadline);
-    this.pc.close();
+    if (drain) setTimeout(() => this.pc.close(), 150);
+    else this.pc.close();
   }
   async remoteDescription(desc) {
     this.initialRemote = desc.sdp;
@@ -120,20 +217,19 @@ export class Peer {
         (l) => !l.startsWith("a=candidate:") && l !== "a=end-of-candidates",
       )
       .join("\r\n");
-    this.channel.send(sdp);
+    this.send(this.camera ? "offer" : "answer", sdp);
   }
   async negotiate(data) {
     const p = this.pc;
     if (this.closed) return;
-    if (
-      !this.pin ||
-      !this.lastAck ||
-      typeof data !== "string" ||
-      this.received ||
-      data.length > 65536
-    )
-      throw Error("Некорректное согласование видео.");
-    this.received = true;
+    if (!this.pin || !this.checked || !this.lastAck || !this.remoteProof)
+      throw Error("Нет подтверждения локального маршрута.");
+    if (this.camera && p.signalingState !== "have-local-offer")
+      throw Error("Камера ещё не подготовила запрос видео.");
+    if (!this.camera && p.signalingState !== "stable")
+      throw Error("Монитор ещё не готов принять параметры видео.");
+    this.received = data;
+    this.pendingVideo = null;
     const sdp = clean(data, true);
     // Each media section must use the original ICE and DTLS association.
     const original = p.remoteDescription.sdp.split("\r\n");
@@ -163,6 +259,8 @@ export class Peer {
       await this.sendVideoDescription();
     }
     this.negotiated = true;
+    this.send("ready");
+    this.stage("Ожидание готовности видео");
   }
   async replace(track) {
     if (this.live && this.camera) await this.sender.replaceTrack(track);
@@ -195,6 +293,7 @@ export class Peer {
       try {
         selected = ice?.getSelectedCandidatePair?.();
       } catch {}
+      if (!this.proof) this.stage("Проверка выбранной пары ICE");
       let route;
       try {
         route = inspectRoute(stats, {
@@ -206,6 +305,7 @@ export class Peer {
         if (this.pin || performance.now() - this.start > 4000) throw e;
         return;
       }
+      this.events.route?.(route, this.checked ? undefined : "Проверяем");
       if (this.pin && route.key !== this.pin)
         throw Error("Выбранная пара ICE изменилась. Подключитесь заново.");
       this.pin = route.key;
@@ -229,34 +329,52 @@ export class Peer {
         this.signature = signature;
         this.proof = await makeProof(route, this.sid);
         if (this.closed) return;
-        this.channel.send("P21|" + JSON.stringify(this.proof));
+        this.send("proof", this.proof);
+        this.stage("Сверка адресов двух iPhone");
       }
       if (!this.remoteProof) {
         if (performance.now() - this.start > 10000)
           throw Error(
-            "Нет подтверждения от второго iPhone. Обновите «Визир» до 2.1 на обоих устройствах.",
+            "Второй iPhone не подтвердил сеть. Проверьте версии и диагностику обоих устройств.",
           );
         return;
       }
       const result = checkProof(this.proof, this.remoteProof);
       this.events.route?.(route, result);
       this.checked = performance.now();
-      this.channel.send(this.sid);
+      this.send("beat");
+      if (!this.live && !this.requested && !this.received)
+        this.stage("Ожидание сигнала второго iPhone");
       if (!this.live && this.lastAck && this.checked - this.lastAck < 1500) {
         if (!this.negotiated) {
+          this.failureCode = "video";
           if (this.camera && !this.requested) {
+            this.stage("Подготовка видео на камере");
             this.requested = true;
             this.sender = this.pc.addTransceiver("video", {
               direction: "sendonly",
             }).sender;
             await this.sendVideoDescription();
+            this.stage("Ожидание ответа монитора");
+          } else if (this.pendingVideo) {
+            this.stage(
+              this.camera
+                ? "Применение ответа монитора"
+                : "Приём параметров камеры",
+            );
+            await this.negotiate(this.pendingVideo);
           }
           return;
         }
+        if (!this.remoteReady) return;
+        this.failureCode = "camera";
         clearTimeout(this.deadline);
         this.live = true;
         if (this.camera) await this.sender.replaceTrack(this.events.source());
-        if (!this.closed) this.events.live(this.remote);
+        if (!this.closed) {
+          this.stage("Видеоканал открыт");
+          this.events.live(this.remote);
+        }
       }
     } catch (e) {
       this.fail(e.message);

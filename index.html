@@ -225,6 +225,10 @@
             <canvas id="qr" aria-label="QR подключения"></canvas>
           </div>
           <output id="compare" aria-label="Цифры для сверки"></output>
+          <small
+            id="build"
+            style="color: var(--gold); display: block; margin: 6px 0"
+          ></small>
           <p id="guide" aria-live="polite"></p>
           <div id="reader">
             <div class="scanLine">
@@ -273,6 +277,14 @@
         </section>
         <section id="error">
           <p id="reason"></p>
+          <a
+            id="refreshBuild"
+            hidden
+            class="wide gold"
+            style="margin-bottom: 10px"
+            href="./update.html?v=2.2.0"
+            >Обновить «Визир»</a
+          >
           <button class="wide" data-open="diag">Диагностика</button>
         </section>
       </div>

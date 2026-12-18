@@ -175,6 +175,7 @@ test("media is gated by heartbeat and pinned pair", async () => {
     sid: id(),
     camera: true,
     negotiated: true,
+    remoteReady: true,
     channel: { readyState: "open", send() {} },
     pc: {
       iceConnectionState: "connected",
@@ -278,4 +279,81 @@ test("Safari: both peers see only their own IP; require reciprocal ports and sub
     assert.throws(() => checkProof(a, bad));
   const c = await proof("172.20.10.1", "172.20.10.3");
   assert.throws(() => checkProof(c, b));
+});
+
+import { RELEASE } from "../link.mjs";
+test("QR version mismatch fails before ICE", async () => {
+  const session = id();
+  const qr = await encode(session, { type: "offer", sdp });
+  const binary = atob(qr.text.slice(3));
+  const versionTag = "a=x-vizir:" + RELEASE;
+  assert.ok(binary.endsWith(versionTag));
+  // Rebuild a valid old-format message without the extension, with its own checksum.
+  const raw = binary.slice(8, -versionTag.length - 1);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256",
+      Uint8Array.from(raw, (x) => x.charCodeAt(0)),
+    ),
+  );
+  const old = "V2." + btoa(String.fromCharCode(...digest.slice(0, 8)) + raw);
+  await assert.rejects(decode(old, "offer"), (e) => e.code === "version");
+  assert.equal((await decode(qr.text, "offer")).release, RELEASE);
+});
+test("both stats IPs hidden can be matched, insufficient evidence stays blocked", async () => {
+  const a = safari(null, null);
+  const local = host.replace("5555", "50400");
+  const remote = host.replace("5555", "50401").replace("10.2", "10.3");
+  assert.equal(verify(a, { local, remote }).remote.source, "SDP");
+  for (const [key, port] of [
+    ["l", 50400],
+    ["r", 50401],
+  ]) {
+    const row = a.get(key);
+    row.port = 0;
+    row.priority = 12345;
+    row.foundation = "1";
+  }
+  assert.equal(verify(a, { local, remote }).local.port, 50400);
+  assert.throws(() => verify(a, { local: local + "\r\n" + remote, remote }));
+  assert.throws(() =>
+    verify(a, { local, remote: remote.replace("172.20.10.3", "other.local") }),
+  );
+  a.get("r").foundation = undefined;
+  assert.throws(() => verify(a, { local, remote }));
+});
+test("messages are typed, session-bound, queued until route proof and idempotent", async () => {
+  const sid = id();
+  const p = Object.assign(Object.create(Peer.prototype), {
+    camera: true,
+    sid,
+    events: {},
+  });
+  const packet = (kind, data = null) =>
+    JSON.stringify([RELEASE, sid, kind, data]);
+  await assert.rejects(p.receive("P21|[0,0]"), /версии/);
+  await assert.rejects(
+    p.receive(JSON.stringify([RELEASE, id(), "beat", null])),
+    /другого сеанса/,
+  );
+  await assert.rejects(p.receive(packet("offer", "v=0\r\n")), /Роли/);
+  await assert.rejects(p.receive(packet("random", "v=0\r\n")), /тип сообщения/);
+  assert.equal(p.received, undefined);
+  const answer = "v=0\r\ns=-\r\n";
+  await p.receive(new Blob([packet("answer", answer)]));
+  await p.receive(packet("answer", answer));
+  assert.equal(p.pendingVideo, answer);
+  assert.equal(p.received, undefined);
+  await assert.rejects(
+    p.receive(packet("answer", answer + "a=x\r\n")),
+    /разные описания/,
+  );
+  await p.receive(new TextEncoder().encode(packet("beat")).buffer);
+  assert.ok(p.lastAck);
+  const proof = [5000, 5001, "", "", ""];
+  await p.receive(packet("proof", proof));
+  await p.receive(packet("proof", proof));
+  assert.deepEqual(p.remoteProof, proof);
+  assert.throws(() => checkProof(proof, proof));
+  await assert.rejects(p.negotiate(answer), /локального маршрута/);
 });

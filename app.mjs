@@ -1,5 +1,5 @@
 import { Peer } from "./peer.mjs";
-import { id, decode, comparison, addressKind } from "./link.mjs";
+import { RELEASE, id, decode, comparison, addressKind } from "./link.mjs";
 import { $, draw, readQR } from "./ui.mjs";
 const media = navigator.mediaDevices,
   view = $("view"),
@@ -132,6 +132,7 @@ function end(reason) {
   if (reason) {
     lastError = reason;
     $("reason").textContent = reason;
+    $("refreshBuild").hidden = !reason.includes("версии");
     open("error");
   }
 }
@@ -437,7 +438,11 @@ $("snap").onclick = async () => {
 function makePeer(sid) {
   if (["cellular", "wimax"].includes(navigator.connection?.type))
     throw Error("Обнаружена сотовая сеть. Подключитесь по Wi-Fi.");
+  info["Роль"] = role === "camera" ? "Камера" : "Монитор";
   const p = new Peer(role === "camera", sid, {
+    stage(value) {
+      info["Этап"] = value;
+    },
     source: () => {
       if (!track || track.muted || track.readyState !== "live")
         throw Error("Источник недоступен.");
@@ -447,7 +452,10 @@ function makePeer(sid) {
     error: end,
     stats: updateStats,
     route: (route, result) => {
-      info["Проверка сети"] = result;
+      if (result) info["Проверка сети"] = result;
+      info["UDP-порты"] = [route.local, route.remote]
+        .map((x) => (x.port ? "Есть" : "Скрыт"))
+        .join(" → ");
       info["Источники адресов"] =
         route.local.source + " → " + route.remote.source;
     },
@@ -485,6 +493,7 @@ function makePeer(sid) {
 function pairUI(heading, guide, mode = "wait") {
   open("pair");
   $("heading").textContent = heading;
+  $("build").textContent = "Визир " + RELEASE;
   $("guide").textContent = guide;
   $("showCode").hidden = mode !== "offer" && mode !== "answer";
   $("reader").hidden = mode !== "read" && mode !== "offer";
@@ -532,7 +541,13 @@ async function scanForAnswerOrOffer(code) {
     let data;
     try {
       data = await decode(value, camera ? "answer" : "offer", peer?.sid);
+      if (!stale()) info["Версия второго iPhone"] = data.release;
     } catch (e) {
+      if (!stale() && e.code === "version") {
+        info["Версия второго iPhone"] = "Несовместима";
+        info["Этап"] = "Проверка QR";
+        return end(message(e));
+      }
       if (!stale()) note(message(e));
       busy = false;
       return;
@@ -825,7 +840,7 @@ function updateStats(stats) {
 function report() {
   const yes = (x) => (x ? "Да" : "Нет");
   const data = {
-    Версия: "2.1.0",
+    Версия: RELEASE,
     WebRTC: yes(window.RTCPeerConnection),
     getDisplayMedia: yes(supported),
     getUserMedia: yes(media?.getUserMedia),

@@ -1,3 +1,9 @@
+export const RELEASE = "2.2.0";
+export const mismatch =
+  "На телефонах разные версии «Визира». Откройте ссылку обновления на обоих iPhone и проверьте версию " +
+  RELEASE +
+  ".";
+const marker = "a=x-vizir:" + RELEASE + "\r\n";
 export const id = () =>
   [...crypto.getRandomValues(new Uint8Array(16))]
     .map((x) => x.toString(16).padStart(2, "0"))
@@ -132,7 +138,7 @@ function normalize(value) {
 }
 const portOK = (p) => Number.isInteger(p) && p > 0 && p <= 65535;
 function endpoint(stat, selected, sdp, label) {
-  const port = stat.port || selected?.port;
+  let port = stat.port || selected?.port;
   if (selected) {
     check(
       (!stat.port || !selected.port || stat.port === selected.port) &&
@@ -169,9 +175,13 @@ function endpoint(stat, selected, sdp, label) {
   include(stat.address, "getStats");
   include(stat.ip, "getStats");
   include(selected?.address, "ICE");
-  // A hidden address can only be supplemented by a unique host on that
-  // exact UDP port in the original description. Never pick the first host.
-  if (!ip && portOK(port) && sdp) {
+  // Some stats omit both IP and port. In that case bind the selected
+  // candidate to a single original entry by its ICE attributes. A sole
+  // candidate, an mDNS label alone or a default SDP connection is insufficient.
+  if ((!ip || !portOK(port)) && sdp) {
+    const priority = stat.priority || selected?.priority;
+    const foundation = stat.foundation || selected?.foundation;
+    const validPriority = Number.isSafeInteger(priority) && priority > 0;
     const matches = sdp
       .split(/\r?\n/)
       .map((x) => x.split(" "))
@@ -180,11 +190,29 @@ function endpoint(stat, selected, sdp, label) {
           /^a=candidate:/i.test(parts[0]) &&
           parts[1] === "1" &&
           parts[2]?.toLowerCase() === "udp" &&
-          +parts[5] === port &&
           parts[6] === "typ" &&
-          parts[7] === "host",
+          parts[7] === "host" &&
+          (portOK(port)
+            ? +parts[5] === port
+            : validPriority &&
+              +parts[3] === priority &&
+              (!foundation || parts[0].slice(12) === foundation)),
       );
-    if (matches.length === 1) include(matches[0][4], "SDP");
+    if (matches.length === 1) {
+      const parts = matches[0];
+      if (!portOK(port)) {
+        // Without a port, reject ambiguous priority-only matches and
+        // require a second independent identifier or numeric address.
+        if (
+          foundation ||
+          (name && normalize(parts[4]) === name) ||
+          (ip && normalize(parts[4]) === ip)
+        ) {
+          include(parts[4], "SDP по ICE");
+          port = +parts[5];
+        }
+      } else include(parts[4], "SDP");
+    }
   }
   return {
     port: portOK(port) ? port : 0,
@@ -256,7 +284,7 @@ export function inspectRoute(stats, options = {}) {
 }
 
 const hiddenMsg =
-  "Safari скрыл адрес выбранного соединения. Недостаточно данных для проверки. Откройте версию 2.1 на обоих iPhone и разрешите доступ к камере и локальной сети.";
+  "Не удалось подтвердить оба локальных адреса. Проверьте доступ Safari к камере и локальной сети. Попробуйте обычный Wi-Fi без VPN.";
 export function verify(stats, options) {
   const route = inspectRoute(stats, options);
   check(route.local.ip && route.remote.ip, hiddenMsg);
@@ -397,7 +425,7 @@ async function hash(data) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes(data)));
 }
 export async function encode(sid, desc) {
-  const sdp = clean(desc.sdp);
+  const sdp = clean(desc.sdp) + marker;
   const raw = (desc.type === "offer" ? "O" : "A") + binary(sid) + pack(sdp);
   check(
     unpack(raw.slice(17)) === sdp,
@@ -430,7 +458,14 @@ export async function decode(text, type, expected) {
       (!expected || expected === sid),
     "Код от другой сессии или устройства.",
   );
-  return { sid, desc: { type, sdp: clean(unpack(raw.slice(17))) } };
+  const tagged = unpack(raw.slice(17));
+  if (!tagged.endsWith(marker))
+    throw Object.assign(Error(mismatch), { code: "version" });
+  return {
+    sid,
+    release: RELEASE,
+    desc: { type, sdp: clean(tagged.slice(0, -marker.length)) },
+  };
 }
 // Bind the visual comparison to both descriptions, including their fingerprints.
 export async function comparison(offer, answer) {
