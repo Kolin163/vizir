@@ -95,8 +95,66 @@ runTest(async (page) => {
       document.body.append(frame);
     });
     window.frame = frame;
+    // On a single Mac, stopping the shared virtual camera can mute the
+    // photographer. Give the monitor its own independent synthetic source.
+    const mock = frame.contentDocument.createElement("canvas");
+    mock.width = mock.height = 320;
+    const src = mock.captureStream(10);
+    frame.contentWindow.navigator.mediaDevices.getUserMedia = async () => src;
+    const pump = setInterval(() => {
+      if (!src.active) clearInterval(pump);
+      else mock.getContext("2d").fillRect(0, 0, 320, 320);
+    }, 100);
     frame.style.visibility = "hidden";
   });
+  if (process.argv.includes("--masked")) {
+    // Focused Safari simulation. Release both sets of genuine ICE candidates
+    // together to isolate the stats check from same-machine UDP timing.
+    await a.evaluate(() => {
+      for (const win of [window, frame.contentWindow]) {
+        const proto = win.RTCPeerConnection.prototype;
+        const remote = proto.setRemoteDescription,
+          get = proto.getStats;
+        proto.getStats = async function () {
+          const stats = new Map(await get.call(this));
+          for (const [key, record] of stats)
+            if (record.type === "remote-candidate")
+              stats.set(key, {
+                ...record,
+                address: "peer.local",
+                ip: undefined,
+              });
+          return stats;
+        };
+        win.RTCIceTransport.prototype.getSelectedCandidatePair = () => null;
+        proto.setRemoteDescription = async function (d) {
+          if (d.sdp.includes("m=video")) return remote.call(this, d);
+          const lines = d.sdp.split("\r\n");
+          const candidates = lines.filter((l) => l.startsWith("a=candidate:"));
+          await remote.call(this, {
+            ...d,
+            sdp: lines
+              .filter(
+                (l) =>
+                  !l.startsWith("a=candidate:") && l !== "a=end-of-candidates",
+              )
+              .join("\r\n"),
+          });
+          win.pending = async () => {
+            for (const c of candidates)
+              await this.addIceCandidate({
+                candidate: c.slice(2),
+                sdpMLineIndex: 0,
+              });
+          };
+          if (win === window) {
+            await win.pending();
+            await frame.contentWindow.pending();
+          }
+        };
+      }
+    });
+  }
   const b = a.frames()[1];
   b.click = (sel) => b.evaluate((s) => document.querySelector(s).click(), sel);
   await a.click("#camera");
@@ -126,7 +184,7 @@ runTest(async (page) => {
       const src = (reverse ? frame.contentDocument : document).querySelector(
         "#qr",
       );
-      // The QR source is synthetic. WebRTC and stats are unmodified.
+      // The scanner sees the rendered QR through a synthetic stream.
       const buf = document.createElement("canvas");
       buf.width = 750;
       buf.height = 1130;
@@ -183,6 +241,8 @@ runTest(async (page) => {
   console.log(stats);
   assert.match(stats, /host\/udp → host\/udp/);
   assert.match(stats, /Получает кадры/);
+  assert.match(stats, /Оба адреса проверены|Сверено по двум iPhone/);
+  if (process.argv.includes("--masked")) assert.match(stats, /getStats → SDP/);
   await b.click("#dismiss");
   await b.click("#mirror");
   await b.click("#lines");

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#101113" />
+    <title>Обновление · Визир</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          17px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          Arial,
+          sans-serif;
+        background: #101113;
+        color: #fafafa;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100svh;
+        margin: 0;
+      }
+      main {
+        width: min(360px, 85vw);
+      }
+      img {
+        border-radius: 16px;
+      }
+      h1 {
+        font-size: 29px;
+        letter-spacing: -0.8px;
+        margin: 18px 0 4px;
+      }
+      p {
+        color: #bbbcc2;
+      }
+      button {
+        border: none;
+        background: #ffbf52;
+        color: #251907;
+        min-height: 52px;
+        padding: 12px 20px;
+        width: 100%;
+        border-radius: 14px;
+        font: inherit;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img width="66" height="66" src="./icons/180.png" alt="" />
+      <h1>Обновляем «Визир»</h1>
+      <p role="status">
+        Загружаем файлы для работы офлайн. Приложение откроется автоматически.
+      </p>
+      <button hidden>Повторить</button>
+    </main>
+    <script>
+      const retry = document.querySelector("button");
+      retry.onclick = () => location.reload();
+      async function update() {
+        if (!navigator.serviceWorker) throw Error();
+        const sw = navigator.serviceWorker;
+        const reg = await sw.register("./sw.js", { updateViaCache: "none" });
+        await reg.update();
+        const deadline = Date.now() + 25000;
+        while (Date.now() < deadline) {
+          if (reg.waiting) reg.waiting.postMessage("vizir:activate");
+          if (
+            sw.controller &&
+            sw.controller.state === "activated" &&
+            !reg.waiting &&
+            !reg.installing
+          ) {
+            const channel = new MessageChannel();
+            const version = await new Promise((resolve) => {
+              const t = setTimeout(() => resolve(""), 600);
+              channel.port1.onmessage = (e) => {
+                clearTimeout(t);
+                resolve(e.data);
+              };
+              sw.controller.postMessage("vizir:version", [channel.port2]);
+            });
+            channel.port1.close();
+            if (version === "2.1.0") {
+              location.replace("./");
+              return;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        throw Error();
+      }
+      update().catch(() => {
+        document.querySelector("h1").textContent = "Обновление не завершено";
+        document.querySelector("p").textContent =
+          "Проверьте интернет, закройте остальные вкладки «Визира» и повторите попытку в Safari.";
+        retry.hidden = false;
+      });
+    </script>
+  </body>
+</html>

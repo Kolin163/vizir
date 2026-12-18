@@ -1,5 +1,5 @@
 import { Peer } from "./peer.mjs";
-import { id, decode, comparison } from "./link.mjs";
+import { id, decode, comparison, addressKind } from "./link.mjs";
 import { $, draw, readQR } from "./ui.mjs";
 const media = navigator.mediaDevices,
   view = $("view"),
@@ -446,6 +446,11 @@ function makePeer(sid) {
     ice: (value) => (info.ICE = value),
     error: end,
     stats: updateStats,
+    route: (route, result) => {
+      info["Проверка сети"] = result;
+      info["Источники адресов"] =
+        route.local.source + " → " + route.remote.source;
+    },
     live: (remote) => {
       if (peer !== p) return;
       stopScan();
@@ -544,10 +549,9 @@ async function scanForAnswerOrOffer(code) {
         const answer = await p.localCode();
         const number = await comparison(received, answer.text);
         if (stale() || peer !== p) return;
-        stopScan();
         pairUI(
           "Ответ монитора",
-          "Не двигайте телефоны, пока на камере не появятся эти же цифры.",
+          "Сверьте цифры на камере. Сканер выключится после проверки сети.",
           "answer",
         );
         showCode(answer);
@@ -743,6 +747,9 @@ function updateStats(stats) {
     info["Пара ICE"] = [local, remote]
       .map((x) => (x?.candidateType || "?") + "/" + (x?.protocol || "?"))
       .join(" → ");
+    info["Адреса в статистике"] = [local, remote]
+      .map((x) => addressKind(x?.address || x?.ip))
+      .join(" → ");
     info["Интерфейс"] =
       local?.networkType || navigator.connection?.type || "Не раскрыт";
     if (pair.currentRoundTripTime != null)
@@ -818,7 +825,7 @@ function updateStats(stats) {
 function report() {
   const yes = (x) => (x ? "Да" : "Нет");
   const data = {
-    Версия: "2.0.0",
+    Версия: "2.1.0",
     WebRTC: yes(window.RTCPeerConnection),
     getDisplayMedia: yes(supported),
     getUserMedia: yes(media?.getUserMedia),

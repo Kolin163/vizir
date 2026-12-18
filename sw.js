@@ -1,5 +1,5 @@
 const prefix = "vizir-" + self.registration.scope + "-";
-const nameV = prefix + "2.0.0";
+const nameV = prefix + "2.1.0";
 const files = [
   "./",
   "index.html",
@@ -50,4 +50,12 @@ self.addEventListener("fetch", (e) => {
           fetch(e.request),
       ),
   );
+});
+
+// A user opening the update link can activate a fully cached release
+// without closing every old iOS tab. Normal upgrades wait for idle clients.
+self.addEventListener("message", (event) => {
+  if (event.data === "vizir:activate") event.waitUntil(self.skipWaiting());
+  if (event.data === "vizir:version")
+    event.ports[0]?.postMessage(nameV.slice(prefix.length));
 });

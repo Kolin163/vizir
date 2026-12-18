@@ -106,7 +106,95 @@ export function clean(sdp, video = false) {
   );
   return out.join("\r\n") + "\r\n";
 }
-export function verify(stats) {
+export function addressKind(value) {
+  const a = normalize(value);
+  if (!a) return "Скрыт";
+  if (mdns.test(a)) return "mDNS";
+  if (!subnet(a)) return "Вне локальных диапазонов";
+  return a.includes(":") ? "Локальный IPv6" : "Локальный IPv4";
+}
+function normalize(value) {
+  const v = String(value || "")
+    .toLowerCase()
+    .replace(/^\[([^\]]+)\]$/, "$1")
+    .replace(/^::ffff:(?=\d+\.)/, "")
+    .replace(/\.local\.$/, ".local");
+  if (["0.0.0.0", "::", ""].includes(v)) return "";
+  if (v.includes(":") && subnet(v)) {
+    const [a, b] = v.split("::"),
+      l = a.split(":"),
+      r = b ? b.split(":") : [];
+    return [...l, ...Array(8 - l.length - r.length).fill("0"), ...r]
+      .map((x) => parseInt(x, 16).toString(16))
+      .join(":");
+  }
+  return v;
+}
+const portOK = (p) => Number.isInteger(p) && p > 0 && p <= 65535;
+function endpoint(stat, selected, sdp, label) {
+  const port = stat.port || selected?.port;
+  if (selected) {
+    check(
+      (!stat.port || !selected.port || stat.port === selected.port) &&
+        selected.type === "host" &&
+        selected.protocol === "udp",
+      "Данные выбранной пары расходятся между ICE и статистикой.",
+    );
+  }
+  let source = "getStats",
+    ip = "",
+    name = "";
+  function include(value, from) {
+    const x = normalize(value);
+    if (!x) return;
+    if (mdns.test(x)) {
+      check(!name || name === x, "Изменилось имя mDNS выбранной пары.");
+      name = x;
+      return;
+    }
+    check(
+      subnet(x),
+      label +
+        " использует адрес вне локальных диапазонов. Проверьте Wi-Fi и VPN.",
+    );
+    check(
+      !ip || ip === x,
+      "Адрес выбранной пары не совпадает с параметрами соединения.",
+    );
+    if (!ip) {
+      ip = x;
+      source = from;
+    }
+  }
+  include(stat.address, "getStats");
+  include(stat.ip, "getStats");
+  include(selected?.address, "ICE");
+  // A hidden address can only be supplemented by a unique host on that
+  // exact UDP port in the original description. Never pick the first host.
+  if (!ip && portOK(port) && sdp) {
+    const matches = sdp
+      .split(/\r?\n/)
+      .map((x) => x.split(" "))
+      .filter(
+        (parts) =>
+          /^a=candidate:/i.test(parts[0]) &&
+          parts[1] === "1" &&
+          parts[2]?.toLowerCase() === "udp" &&
+          +parts[5] === port &&
+          parts[6] === "typ" &&
+          parts[7] === "host",
+      );
+    if (matches.length === 1) include(matches[0][4], "SDP");
+  }
+  return {
+    port: portOK(port) ? port : 0,
+    ip,
+    name,
+    source: ip ? source : name ? "mDNS" : "скрыт",
+  };
+}
+
+export function inspectRoute(stats, options = {}) {
   const entries = [...stats.values()];
   const ids = new Set(
     entries
@@ -136,13 +224,99 @@ export function verify(stats) {
       ),
     "Нужна прямая пара host/UDP без VPN и сотового интерфейса.",
   );
-  const a = l.address || l.ip,
-    b = r.address || r.ip;
-  check(
-    subnet(a) && subnet(a) === subnet(b),
-    "Локальность не подтверждена. Адрес скрыт (mDNS), публичный или из другой подсети. Разрешите камеру на обоих устройствах и проверьте Wi-Fi.",
+  const local = endpoint(
+    l,
+    options.selected?.local,
+    options.local,
+    "Этот iPhone",
   );
-  return { key: [pair.id, l.id, r.id, a, b, l.port, r.port].join("|"), pair };
+  const remote = endpoint(
+    r,
+    options.selected?.remote,
+    options.remote,
+    "Второй iPhone",
+  );
+  if (local.ip && remote.ip)
+    check(
+      subnet(local.ip) === subnet(remote.ip),
+      "Выбранные адреса из разных подсетей. Подключите оба iPhone к одной сети Wi-Fi без VPN.",
+    );
+  return {
+    key: [
+      pair.id,
+      pair.localCandidateId,
+      pair.remoteCandidateId,
+      local.port,
+      remote.port,
+    ].join("|"),
+    local,
+    remote,
+    pair,
+  };
+}
+
+const hiddenMsg =
+  "Safari скрыл адрес выбранного соединения. Недостаточно данных для проверки. Откройте версию 2.1 на обоих iPhone и разрешите доступ к камере и локальной сети.";
+export function verify(stats, options) {
+  const route = inspectRoute(stats, options);
+  check(route.local.ip && route.remote.ip, hiddenMsg);
+  return route;
+}
+
+// Only session-specific tags and UDP ports are exchanged over DTLS.
+// For a concealed endpoint, require matching ports in both directions
+// and independent evidence of a shared private prefix on both devices.
+export async function makeProof(route, sid) {
+  const tag = async (value) =>
+    value ? hex((await hash(sid + "|" + value)).slice(0, 16)) : "";
+  const { local: l, remote: r } = route;
+  return [
+    l.port,
+    r.port,
+    ...(await Promise.all([tag(subnet(l.ip || r.ip)), tag(l.ip), tag(r.ip)])),
+  ];
+}
+export function checkProof(ours, theirs) {
+  const valid = (x) =>
+    Array.isArray(x) &&
+    x.length === 5 &&
+    x.slice(0, 2).every((p) => p === 0 || portOK(p)) &&
+    x
+      .slice(2)
+      .every((h) => typeof h === "string" && /^(?:[0-9a-f]{32})?$/.test(h));
+  check(valid(ours) && valid(theirs), "Проверка сети получила неверный ответ.");
+  const [lp, rp, prefix, l, r] = ours,
+    [otherLocal, otherRemote, network, otherL, otherR] = theirs;
+  check(
+    prefix &&
+      network &&
+      (l || r) &&
+      (otherL || otherR) &&
+      (l || otherR) &&
+      (r || otherL),
+    hiddenMsg,
+  );
+  check(
+    prefix === network,
+    "Телефоны не подтвердили общую локальную подсеть. Проверьте Wi-Fi и VPN.",
+  );
+  check(
+    (!l || !otherR || l === otherR) && (!r || !otherL || r === otherL),
+    "Адреса выбранной пары на телефонах не совпали.",
+  );
+  if (!l || !r || !otherL || !otherR)
+    check(
+      lp && rp && otherLocal && otherRemote,
+      "Safari скрыл адрес и порт. Сверить соединение двух iPhone не удалось.",
+    );
+  check(
+    (!lp || !otherRemote || lp === otherRemote) &&
+      (!rp || !otherLocal || rp === otherLocal),
+    "UDP-порты выбранной пары на телефонах не совпали.",
+  );
+  return l && r && otherL && otherR
+    ? "Оба адреса проверены"
+    : "Сверено по двум iPhone";
 }
 
 // Initial negotiation has only one SCTP section. Encode standard lines with

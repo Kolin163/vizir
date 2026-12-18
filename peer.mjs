@@ -1,4 +1,11 @@
-import { encode, verify, candidate, clean } from "./link.mjs";
+import {
+  encode,
+  inspectRoute,
+  makeProof,
+  checkProof,
+  candidate,
+  clean,
+} from "./link.mjs";
 const connected = (p) =>
   ["connected", "completed"].includes(p.iceConnectionState);
 const lost = "Соединение прервано. Проверьте Wi-Fi и создайте новую сессию.";
@@ -18,7 +25,16 @@ export class Peer {
     }));
     channel.onmessage = (e) => {
       if (e.data === sid) this.lastAck = performance.now();
-      else this.negotiate(e.data).catch((e) => this.fail(e.message));
+      else if (typeof e.data === "string" && e.data.startsWith("P21|")) {
+        try {
+          if (e.data.length > 190 || this.remoteProof) throw Error();
+          const value = JSON.parse(e.data.slice(4));
+          if (!Array.isArray(value)) throw Error();
+          this.remoteProof = value;
+        } catch {
+          this.fail("Неверное подтверждение сети. Обновите оба устройства.");
+        }
+      } else this.negotiate(e.data).catch((e) => this.fail(e.message));
     };
     channel.onclose = () => this.fail(lost);
     p.ontrack = (e) => {
@@ -53,6 +69,7 @@ export class Peer {
     this.pc.close();
   }
   async remoteDescription(desc) {
+    this.initialRemote = desc.sdp;
     await this.pc.setRemoteDescription(desc);
 
     if (!this.closed && !this.live)
@@ -86,6 +103,7 @@ export class Peer {
       }
     }
     if (this.closed) throw Error("Сеанс закрыт.");
+    this.initialLocal = p.localDescription.sdp;
     return encode(this.sid, p.localDescription);
   }
   // Video codecs travel inside the authenticated data channel after both
@@ -170,20 +188,30 @@ export class Peer {
         this.pc.connectionState === "disconnected"
       )
         return;
-      let verified;
+      const ice =
+        this.pc.sctp?.transport?.iceTransport ||
+        this.sender?.transport?.iceTransport;
+      let selected;
       try {
-        verified = verify(stats);
+        selected = ice?.getSelectedCandidatePair?.();
+      } catch {}
+      let route;
+      try {
+        route = inspectRoute(stats, {
+          selected,
+          local: this.initialLocal,
+          remote: this.initialRemote,
+        });
       } catch (e) {
         if (this.pin || performance.now() - this.start > 4000) throw e;
         return;
       }
-      if (this.pin && verified.key !== this.pin)
+      if (this.pin && route.key !== this.pin)
         throw Error("Выбранная пара ICE изменилась. Подключитесь заново.");
-      this.pin = verified.key;
-      this.checked = performance.now();
-      const ice =
-        this.pc.sctp?.transport?.iceTransport ||
-        this.sender?.transport?.iceTransport;
+      this.pin = route.key;
+      const signature = [route.local.ip, route.remote.ip].join("|");
+      if (this.proof && signature !== this.signature)
+        throw Error("Изменились адреса выбранной пары. Подключитесь заново.");
       if (ice && !this.watched) {
         this.watched = true;
         ice.addEventListener("selectedcandidatepairchange", () =>
@@ -191,6 +219,28 @@ export class Peer {
         );
       }
       if (this.channel.readyState !== "open") return;
+      if (!this.proof) {
+        // Give Safari time to populate candidate attributes after DTLS opens.
+        if (
+          (!route.local.ip || !route.remote.ip) &&
+          performance.now() - this.start < 1500
+        )
+          return;
+        this.signature = signature;
+        this.proof = await makeProof(route, this.sid);
+        if (this.closed) return;
+        this.channel.send("P21|" + JSON.stringify(this.proof));
+      }
+      if (!this.remoteProof) {
+        if (performance.now() - this.start > 10000)
+          throw Error(
+            "Нет подтверждения от второго iPhone. Обновите «Визир» до 2.1 на обоих устройствах.",
+          );
+        return;
+      }
+      const result = checkProof(this.proof, this.remoteProof);
+      this.events.route?.(route, result);
+      this.checked = performance.now();
       this.channel.send(this.sid);
       if (!this.live && this.lastAck && this.checked - this.lastAck < 1500) {
         if (!this.negotiated) {

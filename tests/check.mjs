@@ -172,6 +172,7 @@ test("media is gated by heartbeat and pinned pair", async () => {
   let attached = 0,
     stopped = false;
   const peer = Object.assign(Object.create(Peer.prototype), {
+    sid: id(),
     camera: true,
     negotiated: true,
     channel: { readyState: "open", send() {} },
@@ -199,10 +200,82 @@ test("media is gated by heartbeat and pinned pair", async () => {
   });
   await peer.poll();
   assert.equal(attached, 0);
+  peer.remoteProof = await makeProof(
+    inspectRoute(safari("192.168.1.3", "192.168.1.2")),
+    peer.sid,
+  );
   peer.lastAck = performance.now();
   await peer.poll();
   assert.equal(attached, 1);
   stats.get("r").address = "192.168.1.4";
   await peer.poll();
   assert.ok(stopped);
+});
+
+import { inspectRoute, makeProof, checkProof, addressKind } from "../link.mjs";
+function safari(local, remote, ports = [50400, 50401]) {
+  const make = (type, address, port) => ({
+    type: type + "-candidate",
+    address,
+    port,
+    candidateType: "host",
+    protocol: "udp",
+  });
+  return new Map([
+    ["t", { type: "transport", selectedCandidatePairId: "p" }],
+    [
+      "p",
+      {
+        id: "p",
+        type: "candidate-pair",
+        state: "succeeded",
+        localCandidateId: "l",
+        remoteCandidateId: "r",
+      },
+    ],
+    ["l", make("local", local, ports[0])],
+    ["r", make("remote", remote, ports[1])],
+  ]);
+}
+test("Safari: exact UDP port from original description or selected transport", () => {
+  const stats = safari("172.20.10.1", "phone.local");
+  const address = "172.20.10.2";
+  const row = host.replace("5555", "50401");
+  assert.equal(verify(stats, { remote: row }).remote.source, "SDP");
+  assert.throws(() => verify(stats, { remote: host }));
+  assert.throws(() =>
+    verify(stats, {
+      remote: row + "\r\n" + row.replace(address, "172.20.10.3"),
+    }),
+  );
+  const remote = { type: "host", protocol: "udp", port: 50401, address };
+  assert.equal(verify(stats, { selected: { remote } }).remote.source, "ICE");
+  assert.throws(() =>
+    verify(stats, { selected: { remote: { ...remote, port: 50400 } } }),
+  );
+  assert.throws(() =>
+    verify(safari("172.20.10.1", "8.8.8.8"), { remote: row }),
+  );
+  assert.equal(addressKind("name.local"), "mDNS");
+  assert.equal(addressKind("::ffff:192.168.1.1"), "Локальный IPv4");
+});
+test("Safari: both peers see only their own IP; require reciprocal ports and subnet", async () => {
+  const sid = id();
+  const proof = (a, b, ports) =>
+    makeProof(inspectRoute(safari(a, b, ports)), sid);
+  const a = await proof("172.20.10.1", "b.local");
+  const b = await proof("172.20.10.2", null, [50401, 50400]);
+  assert.match(checkProof(a, b), /двум/);
+  assert.match(checkProof(b, a), /двум/);
+  assert.ok(!JSON.stringify(a).includes("172.20"));
+  for (const bad of [
+    await proof("a.local", null, [50401, 50400]),
+    await proof("172.20.10.2", null),
+    await proof("172.20.11.2", null, [50401, 50400]),
+    await proof(null, "172.20.10.1", [50401, 50400]),
+    await proof("172.20.10.2", null, [0, 0]),
+  ])
+    assert.throws(() => checkProof(a, bad));
+  const c = await proof("172.20.10.1", "172.20.10.3");
+  assert.throws(() => checkProof(c, b));
 });
