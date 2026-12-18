@@ -1,0 +1,36 @@
+<svg viewBox="0 0 360 204" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <radialGradient id="halo"><stop stop-color="#f8a845" stop-opacity=".24"/><stop offset="1" stop-color="#ed9e44" stop-opacity="0"/></radialGradient>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#453645"/><stop offset=".26" stop-color="#ae6050"/><stop offset=".57" stop-color="#ffb951"/><stop offset="1" stop-color="#f7652d"/></linearGradient>
+ <linearGradient id="metal" x2=".8" y2="1"><stop stop-color="#eee1c8"/><stop offset=".18" stop-color="#463f3e"/><stop offset=".46" stop-color="#a79a83"/><stop offset=".76" stop-color="#3f3834"/><stop offset="1" stop-color="#a4988b"/></linearGradient>
+ <clipPath id="frame"><rect x="7" y="7" width="174" height="84" rx="12"/></clipPath>
+ <g id="view">
+ <rect width="188" height="98" fill="url(#sky)"/>
+ <circle cx="115" cy="51" r="16" fill="#fff3bc"/>
+ <path fill="#ed9562" opacity=".55" d="M0 30l45 2 17 2-36 1zm117 6 62-6 10 5zm-56-9 34 1-42 2z"/>
+ <path fill="#da7245" d="M0 77V32l20 8 10-3 25 12 7-3 17 5 10 7 11 2 9 2 18-6 12 2 33-16 20-2v37z"/>
+ <path fill="#a74330" d="M0 40l19 11 8-2 12 9 11-2 23 3 19 6 18 2 21-6 7 1 36-17 20 2v38H0z"/>
+ <path fill="#642c2c" d="M0 55l20 9 16-3 18 9 13-1 22 5 17 1 10-6 19-2 19-8 9 1 30-10v42H0z"/>
+ <path fill="#321e26" d="M0 52l30 19 12-1 17 5 18 2 29 10 6-8 21-5 21-3 12-8 22-4v40H0z"/>
+ <path fill="#16161c" d="M0 67l24 7 6 4 9-1 13 4 20 4 34 5 26-9 14-1 20-8 24-1v29H0z"/>
+ </g>
+ <g id="phone">
+ <rect width="188" height="98" rx="19" fill="#080808" stroke="url(#metal)" stroke-width="2.4"/>
+ <g clip-path="url(#frame)"><use href="#view"/></g>
+ <rect x="10" y="38" width="5" height="22" rx="3" fill="#0b0b0b"/>
+ </g>
+</defs>
+<ellipse cx="176" cy="105" rx="186" ry="99" fill="url(#halo)"/>
+<g stroke="#ffca78" fill="none" stroke-width=".6" opacity=".22" stroke-dasharray="2 5"><ellipse cx="180" cy="106" rx="171" ry="79" transform="rotate(-13 180 106)"/><circle cx="180" cy="110" r="95"/></g>
+<g transform="translate(17 33) rotate(-8 92 48)">
+<use href="#phone"/>
+<g stroke="white" opacity=".45" stroke-width=".5"><path d="M65 7v84M123 7v84M7 35h174M7 63h174"/></g>
+<rect x="83" y="33" width="30" height="30" rx="2" stroke="#ffe46c" fill="none"/>
+<circle cx="161" cy="49" r="11" fill="none" stroke="white"/><circle cx="161" cy="49" r="9" fill="white"/>
+</g>
+<g transform="translate(143 89) rotate(7 92 48)"><use href="#phone"/>
+<path d="M23 27v-8h8m125 0h8v8M23 71v8h8m125 0h8v-8" stroke="white" opacity=".8" fill="none"/>
+</g>
+<g transform="translate(269 61) rotate(15)" stroke="#ffbf52" stroke-width="3.6" fill="none" stroke-linecap="round">
+<path d="M-21 -12Q0 -30 21 -12M-14 -5Q0 -17 14 -5M-7 2Q0 -4 7 2"/><circle cy="9" r="2" fill="#ffbf52" stroke="none"/></g>
+</svg>

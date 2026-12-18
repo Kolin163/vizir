@@ -1,0 +1,142 @@
+import { encode, verify, candidate } from "./link.mjs";
+const connected = (p) =>
+  ["connected", "completed"].includes(p.iceConnectionState);
+const lost = "Соединение прервано. Проверьте Wi-Fi и создайте новую сессию.";
+export class Peer {
+  constructor(camera, sid, events) {
+    Object.assign(this, { camera, sid, events, lastAck: 0 });
+    const p = (this.pc = new RTCPeerConnection({
+      iceServers: [],
+      bundlePolicy: "max-bundle",
+      iceCandidatePoolSize: 0,
+    }));
+    if (camera)
+      this.sender = p.addTransceiver("video", { direction: "sendonly" }).sender;
+    const channel = (this.channel = p.createDataChannel("guard", {
+      negotiated: true,
+      id: 0,
+      ordered: true,
+    }));
+    channel.onmessage = (e) => {
+      if (e.data === sid) this.lastAck = performance.now();
+    };
+    channel.onclose = () => this.fail(lost);
+    p.ontrack = (e) => {
+      this.remote = e.track;
+    };
+    p.onconnectionstatechange = p.oniceconnectionstatechange = () => {
+      if (this.closed) return;
+      events.ice(p.iceConnectionState);
+      if (
+        ["failed", "disconnected", "closed"].includes(p.connectionState) ||
+        ["failed", "disconnected", "closed"].includes(p.iceConnectionState) ||
+        (this.pin && !connected(p))
+      )
+        this.fail(lost);
+      else if (connected(p) && !this.timer) {
+        this.start = performance.now();
+        this.timer = setInterval(() => this.poll(), 350);
+        this.poll();
+      }
+    };
+  }
+  fail(msg) {
+    if (!this.closed) {
+      this.close();
+      this.events.error(msg);
+    }
+  }
+  close() {
+    this.closed = true;
+    clearInterval(this.timer);
+    clearTimeout(this.deadline);
+    this.pc.close();
+  }
+  async remoteDescription(desc) {
+    await this.pc.setRemoteDescription(desc);
+    if (!this.camera) this.pc.getTransceivers()[0].direction = "recvonly";
+    if (!this.closed && !this.live)
+      this.deadline = setTimeout(
+        () =>
+          this.fail(
+            "Время ожидания истекло. Проверьте доступ к локальной сети и изоляцию клиентов Wi-Fi.",
+          ),
+        this.camera ? 35000 : 180000,
+      );
+  }
+  async localCode() {
+    const p = this.pc;
+    await p.setLocalDescription(
+      this.camera ? await p.createOffer() : await p.createAnswer(),
+    );
+    if (p.iceGatheringState !== "complete") {
+      // WebKit can withhold the final gathering event after emitting usable hosts.
+      const began = performance.now();
+      let count = 0,
+        changed = began;
+      while (!this.closed && p.iceGatheringState !== "complete") {
+        const now = performance.now();
+        const n = p.localDescription.sdp.split("\r\n").filter(candidate).length;
+        if (n !== count) {
+          changed = now;
+          count = n;
+        }
+        if ((count && now - changed > 1800) || now - began > 12000) break;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+    if (this.closed) throw Error("Сеанс закрыт.");
+    return encode(this.sid, p.localDescription);
+  }
+  async replace(track) {
+    if (this.live && this.camera) await this.sender.replaceTrack(track);
+  }
+  async poll() {
+    if (this.closed) return;
+    const now = performance.now();
+    if (this.live && (now - this.lastAck > 2600 || now - this.checked > 2200))
+      return this.fail(
+        "Потеряно подтверждение локальной сети. Передача остановлена.",
+      );
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const stats = await this.pc.getStats();
+      if (this.closed) return;
+      if (performance.now() - now > 1800)
+        throw Error("Проверка маршрута заняла слишком много времени.");
+      this.events.stats(stats);
+      if (this.closed || !connected(this.pc)) return;
+      let verified;
+      try {
+        verified = verify(stats);
+      } catch (e) {
+        if (this.pin || performance.now() - this.start > 4000) throw e;
+        return;
+      }
+      if (this.pin && verified.key !== this.pin)
+        throw Error("Выбранная пара ICE изменилась. Подключитесь заново.");
+      this.pin = verified.key;
+      this.checked = performance.now();
+      const ice = this.pc.getTransceivers()[0].sender.transport?.iceTransport;
+      if (ice && !this.watched) {
+        this.watched = true;
+        ice.addEventListener("selectedcandidatepairchange", () =>
+          this.fail("Смена маршрута ICE. Передача остановлена."),
+        );
+      }
+      if (this.channel.readyState !== "open") return;
+      this.channel.send(this.sid);
+      if (!this.live && this.lastAck && this.checked - this.lastAck < 1500) {
+        clearTimeout(this.deadline);
+        this.live = true;
+        if (this.camera) await this.sender.replaceTrack(this.events.source());
+        if (!this.closed) this.events.live(this.remote);
+      }
+    } catch (e) {
+      this.fail(e.message);
+    } finally {
+      this.busy = false;
+    }
+  }
+}

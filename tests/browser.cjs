@@ -1,0 +1,178 @@
+const { chromium } = require("playwright"),
+  http = require("http"),
+  fs = require("fs"),
+  path = require("path");
+const root = path.resolve(__dirname, "..");
+async function runTest(run) {
+  const server = http
+    .createServer((req, res) => {
+      let file = req.url.slice(1).replace(/^vizir\//, "") || "index.html";
+      if (
+        !/^(?:(icons|vendor)\/)?[a-zA-Z0-9._-]+$/.test(file) ||
+        file.includes("..") ||
+        !fs.existsSync(path.join(root, file)) ||
+        !fs.statSync(path.join(root, file)).isFile()
+      ) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.setHeader(
+        "Content-Type",
+        {
+          js: "text/javascript",
+          mjs: "text/javascript",
+          html: "text/html",
+          css: "text/css",
+          svg: "image/svg+xml",
+          webmanifest: "application/manifest+json",
+          png: "image/png",
+        }[file.split(".").pop()] || "text/plain",
+      );
+      res.end(fs.readFileSync(path.join(root, file)));
+    })
+    .listen(0, "127.0.0.1");
+  let b;
+  try {
+    b = await chromium.launch({
+      args: [
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
+      ],
+    });
+    async function page(w = 375, h = 812) {
+      const ctx = await b.newContext({
+        permissions: ["camera"],
+        viewport: { width: w, height: h },
+        isMobile: true,
+        hasTouch: true,
+      });
+      const p = await ctx.newPage();
+      p.on("console", (m) => console.log(m.text().slice(0, 400)));
+      p.on("pageerror", (m) => console.error(m));
+      p.setDefaultTimeout(9000);
+      await p.goto("http://127.0.0.1:" + server.address().port + "/vizir/");
+      return p;
+    }
+    await run(page);
+  } finally {
+    await b?.close();
+    server.close();
+  }
+}
+
+const assert = require("node:assert/strict");
+runTest(async (page) => {
+  const a = await page();
+  await a.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await a.context().setOffline(true);
+  await a.reload();
+  await a.waitForFunction(() => document.querySelector(".brand svg"));
+  console.log(
+    "offline",
+    await a.evaluate(() => document.querySelector(".hero").naturalWidth),
+  );
+  await a.context().setOffline(false);
+  for (const [width, height] of [
+    [375, 812],
+    [812, 375],
+    [414, 896],
+    [896, 414],
+    [1280, 800],
+  ]) {
+    await a.setViewportSize({ width, height });
+    assert.equal(await a.evaluate(() => document.body.scrollWidth), width);
+  }
+  await a.setViewportSize({ width: 375, height: 812 });
+  await a.evaluate(async () => {
+    const frame = document.createElement("iframe");
+    frame.style.cssText =
+      "position:fixed;inset:0;width:375px;height:812px;border:0;z-index:999";
+    frame.src = location.href;
+    await new Promise((resolve) => {
+      frame.onload = () => resolve();
+      document.body.append(frame);
+    });
+    window.frame = frame;
+    frame.style.visibility = "hidden";
+  });
+  const b = a.frames()[1];
+  b.click = (sel) => b.evaluate((s) => document.querySelector(s).click(), sel);
+  await a.click("#camera");
+  if (await a.isVisible("#webcam")) await a.click("#webcam");
+  await a.waitForFunction(() => document.querySelector("#view").videoWidth);
+  await a.click("#snap");
+  await a.waitForFunction(() => document.querySelector("#still").naturalWidth);
+  console.log("photo", await a.textContent("#dimensions"));
+  await a.click("#dismiss");
+  await a.click("#start");
+  await a.waitForSelector("#qr");
+  async function scan(receiver, reverse) {
+    await receiver.waitForFunction(
+      () => document.querySelector("#scan").readyState >= 2,
+    );
+    await a.evaluate((reverse) => {
+      const input = (reverse ? document : frame.contentDocument).querySelector(
+        "#scan",
+      );
+      const src = (reverse ? frame.contentDocument : document).querySelector(
+        "#qr",
+      );
+      // The QR source is synthetic. WebRTC and stats are unmodified.
+      const buf = document.createElement("canvas");
+      buf.width = buf.height = 720;
+      input.srcObject = buf.captureStream(12);
+      const timer = setInterval(() => {
+        if (!input.srcObject) {
+          clearInterval(timer);
+          return;
+        }
+        buf.getContext("2d").drawImage(src, 0, 0, 720, 720);
+      }, 80);
+    }, reverse);
+    await receiver.waitForFunction(
+      () => document.querySelector("#heading").textContent.includes("Сессия"),
+      null,
+      { timeout: 16000 },
+    );
+    console.log("scan", await receiver.textContent("#progress"));
+    await receiver.click("#action");
+  }
+  await a.evaluate(() => (frame.style.visibility = "visible"));
+  await b.click("#monitor");
+  await scan(b, false);
+  await b.waitForSelector("#qr");
+  await a.evaluate(() => (frame.style.visibility = "hidden"));
+  await a.click("#action");
+  await scan(a, true);
+  await b
+    .waitForSelector("#state.active", { timeout: 38000 })
+    .catch(async (e) => {
+      console.log(
+        "end",
+        await a.textContent("#reason"),
+        await b.textContent("#reason"),
+      );
+      throw e;
+    });
+  await b.waitForFunction(() => document.querySelector("#view").videoWidth > 0);
+  console.log("got video");
+  await a.evaluate(() => (frame.style.visibility = "visible"));
+  await a.waitForTimeout(3000);
+  await b.click("#state");
+  const stats = await b.innerText("dl");
+  console.log(stats);
+  assert.match(stats, /host\/udp → host\/udp/);
+  assert.match(stats, /Получает кадры/);
+  await b.click("#dismiss");
+  await b.click("#mirror");
+  await b.click("#lines");
+  await b.click("#fit");
+  assert.ok(await b.isVisible("#grid"));
+  await a.evaluate(() => (frame.style.visibility = "hidden"));
+  await a.click("#start");
+  await b.waitForSelector("#error", { state: "attached" });
+  await a.waitForTimeout(3300);
+  assert.ok((await a.isVisible("#home")) && (await b.isVisible("#home")));
+  console.log("Сеанс закрыт на обоих устройствах");
+});

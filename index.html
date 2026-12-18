@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#101113" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'"
+    />
+    <title>Визир — Камера и монитор</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/mark.svg" />
+    <link rel="apple-touch-icon" href="icons/180.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="vendor/qrcode.js"></script>
+    <script defer src="vendor/jsQR.js"></script>
+    <script type="module" src="app.mjs"></script>
+  </head>
+  <body>
+    <main id="home">
+      <header>
+        <div class="brand"><i data-icon="logo"></i>Визир</div>
+        <span class="pill">Нет связи</span
+        ><button class="round" data-open="settings" aria-label="Настройки">
+          <i data-icon="settings"></i>
+        </button>
+      </header>
+      <div class="intro">
+        <img
+          class="hero"
+          src="scene.svg"
+          alt="Два телефона показывают один пейзаж"
+        />
+        <section class="choose">
+          <h1>Выберите роль</h1>
+          <p>Подключите оба iPhone к одной сети Wi-Fi.</p>
+          <button id="camera" class="role gold">
+            <i data-icon="camera"></i
+            ><span>Камера<small>Передавать изображение</small></span
+            ><i data-icon="arrow"></i>
+          </button>
+          <button id="monitor" class="role">
+            <i data-icon="monitor"></i
+            ><span>Монитор<small>Принимать изображение</small></span
+            ><i data-icon="arrow"></i>
+          </button>
+        </section>
+      </div>
+      <footer>
+        <button data-open="help"><i data-icon="help"></i>Инструкция</button
+        ><button data-open="diag"><i data-icon="pulse"></i>Диагностика</button>
+      </footer>
+    </main>
+    <main id="studio" hidden>
+      <video id="view" muted autoplay playsinline></video>
+      <div id="grid" hidden></div>
+      <header>
+        <button id="leave" class="round" aria-label="Завершить">
+          <i data-icon="close"></i>
+        </button>
+        <button class="pill" data-open="diag" id="state">Предпросмотр</button>
+        <button data-open="settings" class="round" aria-label="Настройки">
+          <i data-icon="settings"></i>
+        </button>
+      </header>
+      <div id="metrics"></div>
+      <button id="play" hidden>Показать видео</button>
+      <section id="capture">
+        <div class="row">
+          <button id="source">Источник</button
+          ><button id="quality" data-open="settings">1080p · 30</button>
+        </div>
+        <div class="row">
+          <button
+            id="tools"
+            class="round"
+            data-open="controls"
+            aria-label="Управление камерой"
+          >
+            <i data-icon="sliders"></i>
+          </button>
+          <button id="snap" aria-label="Сделать фото"></button>
+          <button id="flip" class="round" aria-label="Сменить камеру">
+            <i data-icon="flip"></i>
+          </button>
+        </div>
+        <button id="start" class="gold wide">
+          <i data-icon="qr"></i>Подключить монитор
+        </button>
+      </section>
+      <section id="watch" hidden>
+        <div class="row">
+          <i data-icon="zoom"></i
+          ><input
+            aria-label="Масштаб"
+            id="zoom"
+            type="range"
+            min="1"
+            max="4"
+            value="1"
+            step=".1"
+          /><output id="scale">1×</output>
+        </div>
+        <div class="row">
+          <button id="mirror" aria-label="Отразить" class="round">
+            <i data-icon="mirror"></i>
+          </button>
+          <button id="lines" aria-label="Сетка" class="round">
+            <i data-icon="grid"></i>
+          </button>
+          <button id="fit" aria-label="Заполнить" class="round">
+            <i data-icon="fit"></i>
+          </button>
+          <button id="full" aria-label="На весь экран" class="round">
+            <i data-icon="full"></i>
+          </button>
+          <button id="hide" aria-label="Скрыть управление" class="round">
+            <i data-icon="hide"></i>
+          </button>
+        </div>
+      </section>
+    </main>
+    <dialog id="sheet">
+      <header>
+        <h2 id="heading"></h2>
+        <button class="round" id="dismiss" aria-label="Закрыть">
+          <i data-icon="close"></i>
+        </button>
+      </header>
+      <div id="content">
+        <section id="help">
+          <ol>
+            <li>
+              Откройте «Визир» на двух iPhone в одной сети Wi-Fi. Для проверки
+              без интернета заранее загрузите приложение на обоих.
+            </li>
+            <li>
+              Выберите «Камера», затем «Встроенная камера», если есть выбор.
+              Разрешите доступ и нажмите «Подключить монитор».
+            </li>
+            <li>
+              На втором iPhone выберите «Монитор». Наведите его камеру на серию
+              QR и подтвердите подключение.
+            </li>
+            <li>
+              Первым iPhone отсканируйте ответ. Сверьте номер сессии и разрешите
+              передачу. Держите приложение открытым.
+            </li>
+          </ol>
+          <p>
+            Смотреть без кнопок можно по касанию видео. Коснитесь ещё раз, чтобы
+            вернуть управление.
+          </p>
+          <p>
+            Если проверка ICE не прошла, отключите VPN, разрешите локальную сеть
+            и камеру на обоих iPhone. Попробуйте обычный Wi-Fi без изоляции
+            клиентов.
+          </p>
+        </section>
+        <section id="settings">
+          <label
+            >Разрешение<select id="size">
+              <option value="480">480p</option>
+              <option value="720">720p</option>
+              <option value="1080">1080p</option>
+              <option value="2160">4K</option>
+            </select></label
+          >
+          <label
+            >Кадров в секунду<select id="fps">
+              <option>24</option>
+              <option>30</option>
+              <option>60</option>
+            </select></label
+          >
+          <label
+            >Лимит битрейта<select id="rate">
+              <option value="0">Авто</option>
+              <option value="2">2 Мбит/с</option>
+              <option value="5">5 Мбит/с</option>
+              <option value="10">10 Мбит/с</option>
+              <option value="20">20 Мбит/с</option>
+              <option value="40">40 Мбит/с</option>
+            </select></label
+          >
+          <p>
+            Цели задаются на камере. Реальные параметры зависят от источника и
+            сети. При потерях качество временно снижается.
+          </p>
+          <button class="wide gold" id="apply">Применить</button>
+        </section>
+        <section id="diag">
+          <dl></dl>
+          <p>
+            Объём RTP не показывает расход сотового трафика. RTT измеряет путь
+            туда и обратно, без времени вывода кадра.
+          </p>
+          <button class="wide" id="copyReport">Скопировать отчёт</button>
+        </section>
+        <section id="controls">
+          <div></div>
+          <p>
+            Доступны только параметры, которые браузер разрешает менять для
+            этого объектива.
+          </p>
+        </section>
+        <section id="sources">
+          <button class="wide gold" id="screen">Экран Safari</button>
+          <p id="screenNote"></p>
+          <button id="webcam" class="wide">Встроенная камера</button>
+          <p>Съёмка и сохранение фото в браузере.</p>
+        </section>
+        <section id="pair">
+          <p id="guide"></p>
+          <div id="showCode">
+            <canvas id="qr"></canvas>
+            <div class="row">
+              <button id="prev" aria-label="Предыдущий код">‹</button
+              ><button id="counter"></button
+              ><button id="next" aria-label="Следующий код">›</button>
+            </div>
+          </div>
+          <div id="reader">
+            <video id="scan" autoplay muted playsinline></video>
+            <p id="progress"></p>
+          </div>
+          <button id="action" class="wide gold"></button>
+          <details id="manual">
+            <summary>Обмен вручную</summary>
+            <textarea
+              id="code"
+              rows="3"
+              maxlength="33000"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Код подключения"
+            ></textarea
+            ><button id="transfer" class="wide"></button>
+          </details>
+        </section>
+        <section id="photo">
+          <img alt="Готовая фотография" id="still" />
+          <p id="dimensions"></p>
+          <a download="vizir.jpg" id="save" class="wide gold">Скачать фото</a>
+          <p>
+            Для сохранения в «Фото» удерживайте изображение и выберите
+            сохранение в медиатеку.
+          </p>
+        </section>
+        <section id="error">
+          <p id="reason"></p>
+          <button class="wide" data-open="diag">Диагностика</button>
+        </section>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
