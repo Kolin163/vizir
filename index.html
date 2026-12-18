@@ -148,12 +148,13 @@
               Разрешите доступ и нажмите «Подключить монитор».
             </li>
             <li>
-              На втором iPhone выберите «Монитор». Наведите его камеру на серию
-              QR и подтвердите подключение.
+              На втором iPhone нажмите «Монитор». Разрешите доступ к камере.
+              Поверните телефоны экранами друг к другу на расстоянии 15–25 см.
+              Оба кода считываются автоматически.
             </li>
             <li>
-              Первым iPhone отсканируйте ответ. Сверьте номер сессии и разрешите
-              передачу. Держите приложение открытым.
+              Когда на обоих экранах появятся одинаковые пять цифр, нажмите
+              «Начать передачу» на камере. Держите приложение открытым.
             </li>
           </ol>
           <p>
@@ -220,32 +221,45 @@
           <p>Съёмка и сохранение фото в браузере.</p>
         </section>
         <section id="pair">
-          <p id="guide"></p>
           <div id="showCode">
-            <canvas id="qr"></canvas>
-            <div class="row">
-              <button id="prev" aria-label="Предыдущий код">‹</button
-              ><button id="counter"></button
-              ><button id="next" aria-label="Следующий код">›</button>
-            </div>
+            <canvas id="qr" aria-label="QR подключения"></canvas>
           </div>
+          <output id="compare" aria-label="Цифры для сверки"></output>
+          <p id="guide" aria-live="polite"></p>
           <div id="reader">
-            <video id="scan" autoplay muted playsinline></video>
-            <p id="progress"></p>
+            <div class="scanLine">
+              <video id="scan" autoplay muted playsinline></video>
+              <div>
+                <p id="progress"></p>
+                <button id="switchScan"></button>
+              </div>
+            </div>
           </div>
           <button id="action" class="wide gold"></button>
           <details id="manual">
             <summary>Обмен вручную</summary>
-            <textarea
-              id="code"
-              rows="3"
-              maxlength="33000"
-              autocapitalize="off"
-              autocomplete="off"
-              spellcheck="false"
-              aria-label="Код подключения"
-            ></textarea
-            ><button id="transfer" class="wide"></button>
+            <div id="outgoing">
+              <textarea
+                id="outCode"
+                rows="2"
+                readonly
+                aria-label="Параметры для копирования"
+              ></textarea
+              ><button id="outCopy" class="wide">Скопировать параметры</button>
+            </div>
+            <div id="incoming">
+              <textarea
+                id="code"
+                rows="2"
+                maxlength="33000"
+                autocapitalize="off"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Вставьте параметры второго iPhone"
+                aria-label="Параметры второго iPhone"
+              ></textarea
+              ><button id="transfer" class="wide">Принять параметры</button>
+            </div>
           </details>
         </section>
         <section id="photo">

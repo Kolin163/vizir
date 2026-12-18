@@ -6,7 +6,7 @@ import {
   encode,
   decode,
   id,
-  collector,
+  comparison,
   clean,
 } from "../link.mjs";
 import { test } from "node:test";
@@ -15,11 +15,11 @@ const sdp = [
   "v=0",
   "o=- 123 2 IN IP4 8.8.8.8",
   "a=fingerprint:sha-256 AB:CD",
-  "m=video 5555 UDP/TLS/RTP/SAVPF 96",
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
   "c=IN IP4 8.8.8.8",
   host,
   host.replace("172.20.10.2", "8.8.8.8"),
-  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+  "a=sctp-port:5000",
 ].join("\r\n");
 test("LAN prefixes", () => {
   for (const a of [
@@ -107,23 +107,33 @@ test("selected pair only", () => {
   ])
     assert.throws(() => verify(make("10.0.1.4", x)));
 });
-test("QR order, integrity and session", async () => {
-  const sid = id(),
-    code = await encode(sid, {
-      type: "answer",
-      sdp:
-        sdp +
-        "\r\n" +
-        Array.from({ length: 80 }, () => "a=x:" + id()).join("\r\n"),
-    });
-  assert.ok(code.frames.length > 1);
-  const add = collector();
-  add(code.frames[0]);
-  const result = code.frames.reverse().map(add).at(-1);
-  assert.equal(result.text, code.text);
-  assert.equal((await decode(result.text, "answer", sid)).sid, sid);
-  await assert.rejects(decode(result.text, "answer", id()));
-  await assert.rejects(decode(result.text + "x", "answer", sid));
+test("one binary QR per direction, integrity and session", async () => {
+  const sid = id();
+  const full = sdp.replace(
+    "AB:CD",
+    Array.from({ length: 32 }, (_, i) =>
+      i.toString(16).padStart(2, "0").toUpperCase(),
+    ).join(":"),
+  );
+  const offer = await encode(sid, { type: "offer", sdp: full });
+  const answer = await encode(sid, { type: "answer", sdp: full });
+  for (const [type, code] of [
+    ["offer", offer],
+    ["answer", answer],
+  ]) {
+    assert.ok(code.qr.length < 400);
+    assert.equal("V2." + btoa(code.qr.slice(2)), code.text);
+    assert.equal((await decode(code.text, type, sid)).desc.sdp, clean(full));
+    await assert.rejects(decode(code.text, type, id()));
+    await assert.rejects(decode(code.text.slice(0, -5), type, sid));
+  }
+  await assert.rejects(decode(answer.text, "offer", sid));
+  assert.match(await comparison(offer.text, answer.text), /^\d{5}$/);
+});
+test("QR never negotiates media directly", async () => {
+  const injected = clean(sdp) + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n";
+  await assert.rejects(encode(id(), { type: "offer", sdp: injected }));
+  assert.ok(clean(injected, true).includes("m=video"));
 });
 import { Peer } from "../peer.mjs";
 test("media is gated by heartbeat and pinned pair", async () => {
@@ -163,6 +173,7 @@ test("media is gated by heartbeat and pinned pair", async () => {
     stopped = false;
   const peer = Object.assign(Object.create(Peer.prototype), {
     camera: true,
+    negotiated: true,
     channel: { readyState: "open", send() {} },
     pc: {
       iceConnectionState: "connected",

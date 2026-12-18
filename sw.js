@@ -1,5 +1,5 @@
 const prefix = "vizir-" + self.registration.scope + "-";
-const nameV = prefix + "1.0.0";
+const nameV = prefix + "2.0.0";
 const files = [
   "./",
   "index.html",

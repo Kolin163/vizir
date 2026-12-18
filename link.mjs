@@ -62,7 +62,7 @@ export function candidate(line) {
     " typ host"
   );
 }
-export function clean(sdp) {
+export function clean(sdp, video = false) {
   check(
     typeof sdp === "string" &&
       sdp.length < 65536 &&
@@ -89,7 +89,7 @@ export function clean(sdp) {
         ),
       );
       media.push(line.split(" ")[0]);
-      line = line.replace(/ \d+ /, " 9 ");
+      line = line.replace(/ [1-9]\d* /, " 9 ");
     } else
       check(
         !/candidate\s*:|remote-candidates|ice-mismatch|^a=crypto:/i.test(line),
@@ -97,11 +97,11 @@ export function clean(sdp) {
     out.push(line);
   }
   check(
-    media.join() === "m=video,m=application" &&
+    media.join() === (video ? "m=application,m=video" : "m=application") &&
       out.some((x) => x.startsWith("a=fingerprint:sha-256 ")),
   );
   check(
-    count > 0,
+    video || count > 0,
     "Нет локальных UDP-кандидатов. Разрешите камеру и локальную сеть, проверьте Wi-Fi и отключите VPN.",
   );
   return out.join("\r\n") + "\r\n";
@@ -145,86 +145,123 @@ export function verify(stats) {
   return { key: [pair.id, l.id, r.id, a, b, l.port, r.port].join("|"), pair };
 }
 
-async function transform(bytes, inflate = false) {
-  const stream = inflate
-    ? new DecompressionStream("deflate")
-    : new CompressionStream("deflate");
-  const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();
-  let chunks = [],
-    size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > 70000) {
-      await reader.cancel();
-      throw Error("Слишком большое сообщение.");
-    }
-    chunks.push(value);
-  }
-  return new Uint8Array(await new Blob(chunks).arrayBuffer());
-}
-async function digest(str) {
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(str),
-  );
-  return [...new Uint8Array(hash).slice(0, 8)]
-    .map((x) => x.toString(16).padStart(2, "0"))
+// Initial negotiation has only one SCTP section. Encode standard lines with
+// one-byte tags, preserving unknown lines verbatim. SDP is ASCII after clean().
+const prefixes = [
+  "v=0",
+  "o=- ",
+  "s=-",
+  "t=0 0",
+  "a=group:BUNDLE ",
+  "a=extmap-allow-mixed",
+  "a=msid-semantic: WMS",
+  "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+  "c=IN IP4 0.0.0.0",
+  "a=candidate:",
+  "a=ice-ufrag:",
+  "a=ice-pwd:",
+  "a=ice-options:trickle",
+  "a=fingerprint:sha-256 ",
+  "a=setup:actpass",
+  "a=setup:active",
+  "a=setup:passive",
+  "a=mid:",
+  "a=sctp-port:5000",
+  "a=max-message-size:",
+  "a=end-of-candidates",
+];
+const bytes = (str) => Uint8Array.from(str, (x) => x.charCodeAt(0));
+const hex = (raw) =>
+  [...raw].map((x) => x.toString(16).padStart(2, "0")).join("");
+const binary = (str) =>
+  String.fromCharCode(...str.match(/../g).map((x) => parseInt(x, 16)));
+function pack(sdp) {
+  return sdp
+    .trimEnd()
+    .split("\r\n")
+    .map((line) => {
+      if (/^a=fingerprint:sha-256 ([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(line))
+        return "\x01" + binary(line.slice(22).replaceAll(":", ""));
+      const i = prefixes.findIndex((pre) => line.startsWith(pre));
+      if (i < 0) return "\x02" + line;
+      const tail = line.slice(prefixes[i].length);
+      if (!tail) return String.fromCharCode(192 + i);
+      return String.fromCharCode(128 + i) + tail;
+    })
     .join("");
 }
-export async function encode(sid, desc) {
-  const raw = new TextEncoder().encode(
-    JSON.stringify([sid, desc.type, clean(desc.sdp)]),
-  );
-  const payload =
-    "CompressionStream" in globalThis
-      ? "Z" + btoa(String.fromCharCode(...(await transform(raw))))
-      : "R" + btoa(String.fromCharCode(...raw));
-  check(payload.length <= 32000, "Слишком длинное описание соединения.");
-  const hash = await digest(payload),
-    chunks = payload.match(/.{1,400}/g);
-  return {
-    text: "V1." + hash + "." + payload,
-    frames: chunks.map((x, i) => ["Q1", hash, i, chunks.length, x].join(".")),
-  };
-}
-export function collector() {
-  let parts = [],
-    hash,
-    n;
-  return (str) => {
-    const m =
-      /^Q1\.([a-f0-9]{16})\.(\d{1,2})\.(\d{1,2})\.([a-zA-Z0-9+/=]{1,400})$/.exec(
-        str,
+function unpack(data) {
+  const lines = [];
+  for (let i = 0; i < data.length;) {
+    const tag = data.charCodeAt(i++);
+    if (tag === 1) {
+      check(i + 32 <= data.length);
+      lines.push(
+        "a=fingerprint:sha-256 " +
+          hex(bytes(data.slice(i, i + 32)))
+            .toUpperCase()
+            .match(/../g)
+            .join(":"),
       );
-    if (!m || +m[2] >= +m[3] || +m[3] > 80) return;
-    if (hash && (hash !== m[1] || n !== +m[3])) return;
-    hash = m[1];
-    n = +m[3];
-    parts[+m[2]] = m[4];
-    const done = parts.filter(Boolean).length;
-    return {
-      done,
-      n,
-      text: done === n ? "V1." + hash + "." + parts.join("") : null,
-    };
+      i += 32;
+      continue;
+    }
+    check(tag === 2 || (tag >= 128 && prefixes[tag % 64] !== undefined));
+    const start = i;
+    if (tag < 192)
+      while (
+        i < data.length &&
+        data.charCodeAt(i) >= 32 &&
+        data.charCodeAt(i) < 127
+      )
+        i++;
+    lines.push((tag === 2 ? "" : prefixes[tag % 64]) + data.slice(start, i));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+async function hash(data) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes(data)));
+}
+export async function encode(sid, desc) {
+  const sdp = clean(desc.sdp);
+  const raw = (desc.type === "offer" ? "O" : "A") + binary(sid) + pack(sdp);
+  check(
+    unpack(raw.slice(17)) === sdp,
+    "Не удалось упаковать параметры соединения.",
+  );
+  const packet = String.fromCharCode(...(await hash(raw)).slice(0, 8)) + raw;
+  check(packet.length <= 24000, "Слишком большое описание сеанса.");
+  return {
+    text: "V2." + btoa(packet),
+    qr: packet.length <= 2328 ? "Q2" + packet : null,
   };
 }
 export async function decode(text, type, expected) {
-  const m = /^V1\.([a-f0-9]{16})\.([ZR][a-zA-Z0-9+/=]{1,32000})$/.exec(
-    text.replace(/\s/g, ""),
-  );
+  const code = text.replace(/\s/g, "");
   check(
-    m && (await digest(m[2])) === m[1],
-    "Код неполный или повреждён. Повторите обмен.",
+    /^V2\.[A-Za-z0-9+/=]{1,32000}$/.test(code),
+    "Проверьте код и версию приложения на обоих устройствах.",
   );
-  let raw = Uint8Array.from(atob(m[2].slice(1)), (x) => x.charCodeAt(0));
-  if (m[2][0] === "Z") raw = await transform(raw, true);
-  const [sid, t, sdp] = JSON.parse(new TextDecoder().decode(raw));
+  const packet = atob(code.slice(3)),
+    raw = packet.slice(8);
   check(
-    /^[0-9a-f]{32}$/.test(sid) && t === type && (!expected || expected === sid),
+    raw.length > 17 &&
+      packet.slice(0, 8) ===
+        String.fromCharCode(...(await hash(raw)).slice(0, 8)),
+    "Код повреждён. Повторите обмен.",
+  );
+  const sid = hex(bytes(raw.slice(1, 17)));
+  check(
+    raw[0] === (type === "answer" ? "A" : "O") &&
+      (!expected || expected === sid),
     "Код от другой сессии или устройства.",
   );
-  return { sid, desc: { type, sdp: clean(sdp) } };
+  return { sid, desc: { type, sdp: clean(unpack(raw.slice(17))) } };
+}
+// Bind the visual comparison to both descriptions, including their fingerprints.
+export async function comparison(offer, answer) {
+  const digest = await hash(offer.trim() + "|" + answer.trim());
+  return (new DataView(digest.buffer).getUint32(0) % 100000)
+    .toString()
+    .padStart(5, "0");
 }

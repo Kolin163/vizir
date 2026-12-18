@@ -1,4 +1,4 @@
-import { encode, verify, candidate } from "./link.mjs";
+import { encode, verify, candidate, clean } from "./link.mjs";
 const connected = (p) =>
   ["connected", "completed"].includes(p.iceConnectionState);
 const lost = "Соединение прервано. Проверьте Wi-Fi и создайте новую сессию.";
@@ -10,8 +10,7 @@ export class Peer {
       bundlePolicy: "max-bundle",
       iceCandidatePoolSize: 0,
     }));
-    if (camera)
-      this.sender = p.addTransceiver("video", { direction: "sendonly" }).sender;
+
     const channel = (this.channel = p.createDataChannel("guard", {
       negotiated: true,
       id: 0,
@@ -19,6 +18,7 @@ export class Peer {
     }));
     channel.onmessage = (e) => {
       if (e.data === sid) this.lastAck = performance.now();
+      else this.negotiate(e.data).catch((e) => this.fail(e.message));
     };
     channel.onclose = () => this.fail(lost);
     p.ontrack = (e) => {
@@ -28,9 +28,9 @@ export class Peer {
       if (this.closed) return;
       events.ice(p.iceConnectionState);
       if (
-        ["failed", "disconnected", "closed"].includes(p.connectionState) ||
-        ["failed", "disconnected", "closed"].includes(p.iceConnectionState) ||
-        (this.pin && !connected(p))
+        ["failed", "closed"].includes(p.connectionState) ||
+        ["failed", "closed"].includes(p.iceConnectionState) ||
+        (this.pin && (!connected(p) || p.connectionState === "disconnected"))
       )
         this.fail(lost);
       else if (connected(p) && !this.timer) {
@@ -54,14 +54,14 @@ export class Peer {
   }
   async remoteDescription(desc) {
     await this.pc.setRemoteDescription(desc);
-    if (!this.camera) this.pc.getTransceivers()[0].direction = "recvonly";
+
     if (!this.closed && !this.live)
       this.deadline = setTimeout(
         () =>
           this.fail(
             "Время ожидания истекло. Проверьте доступ к локальной сети и изоляцию клиентов Wi-Fi.",
           ),
-        this.camera ? 35000 : 180000,
+        this.camera ? 42000 : 180000,
       );
   }
   async localCode() {
@@ -88,6 +88,64 @@ export class Peer {
     if (this.closed) throw Error("Сеанс закрыт.");
     return encode(this.sid, p.localDescription);
   }
+  // Video codecs travel inside the authenticated data channel after both
+  // endpoints have verified ICE. No second transport or ICE restart is needed.
+  async sendVideoDescription() {
+    const p = this.pc;
+    await p.setLocalDescription(
+      this.camera ? await p.createOffer() : await p.createAnswer(),
+    );
+    if (this.closed) return;
+    const sdp = clean(p.localDescription.sdp, true)
+      .split("\r\n")
+      .filter(
+        (l) => !l.startsWith("a=candidate:") && l !== "a=end-of-candidates",
+      )
+      .join("\r\n");
+    this.channel.send(sdp);
+  }
+  async negotiate(data) {
+    const p = this.pc;
+    if (this.closed) return;
+    if (
+      !this.pin ||
+      !this.lastAck ||
+      typeof data !== "string" ||
+      this.received ||
+      data.length > 65536
+    )
+      throw Error("Некорректное согласование видео.");
+    this.received = true;
+    const sdp = clean(data, true);
+    // Each media section must use the original ICE and DTLS association.
+    const original = p.remoteDescription.sdp.split("\r\n");
+    const lines = sdp.split("\r\n");
+    const mids = lines
+      .filter((x) => x.startsWith("a=mid:"))
+      .map((x) => x.slice(6));
+    if (
+      mids.length !== 2 ||
+      !lines.includes("a=group:BUNDLE " + mids.join(" ")) ||
+      lines.some(
+        (l) =>
+          /^a=(candidate:|end-of-candidates)/i.test(l) ||
+          (/^a=(ice-ufrag|ice-pwd|fingerprint):/i.test(l) &&
+            !original.includes(l)),
+      )
+    )
+      throw Error(
+        "При добавлении видео изменился транспорт. Создайте новый сеанс.",
+      );
+    await p.setRemoteDescription({
+      type: this.camera ? "answer" : "offer",
+      sdp,
+    });
+    if (!this.camera) {
+      p.getTransceivers()[0].direction = "recvonly";
+      await this.sendVideoDescription();
+    }
+    this.negotiated = true;
+  }
   async replace(track) {
     if (this.live && this.camera) await this.sender.replaceTrack(track);
   }
@@ -106,7 +164,12 @@ export class Peer {
       if (performance.now() - now > 1800)
         throw Error("Проверка маршрута заняла слишком много времени.");
       this.events.stats(stats);
-      if (this.closed || !connected(this.pc)) return;
+      if (
+        this.closed ||
+        !connected(this.pc) ||
+        this.pc.connectionState === "disconnected"
+      )
+        return;
       let verified;
       try {
         verified = verify(stats);
@@ -118,7 +181,9 @@ export class Peer {
         throw Error("Выбранная пара ICE изменилась. Подключитесь заново.");
       this.pin = verified.key;
       this.checked = performance.now();
-      const ice = this.pc.getTransceivers()[0].sender.transport?.iceTransport;
+      const ice =
+        this.pc.sctp?.transport?.iceTransport ||
+        this.sender?.transport?.iceTransport;
       if (ice && !this.watched) {
         this.watched = true;
         ice.addEventListener("selectedcandidatepairchange", () =>
@@ -128,6 +193,16 @@ export class Peer {
       if (this.channel.readyState !== "open") return;
       this.channel.send(this.sid);
       if (!this.live && this.lastAck && this.checked - this.lastAck < 1500) {
+        if (!this.negotiated) {
+          if (this.camera && !this.requested) {
+            this.requested = true;
+            this.sender = this.pc.addTransceiver("video", {
+              direction: "sendonly",
+            }).sender;
+            await this.sendVideoDescription();
+          }
+          return;
+        }
         clearTimeout(this.deadline);
         this.live = true;
         if (this.camera) await this.sender.replaceTrack(this.events.source());

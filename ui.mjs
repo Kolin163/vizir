@@ -45,23 +45,22 @@ export function draw(text) {
 const frame = document.createElement("canvas"),
   ctx = frame.getContext("2d", { willReadFrequently: true });
 export function readQR() {
-  const v = $("scan"),
-    n = Math.min(v.videoWidth, v.videoHeight);
-  if (!n || v.readyState < 2) return;
-  const size = Math.min(n, 820);
-  frame.width = frame.height = size;
-  ctx.drawImage(
-    v,
-    (v.videoWidth - n) / 2,
-    (v.videoHeight - n) / 2,
-    n,
-    n,
-    0,
-    0,
-    size,
-    size,
-  );
-  return jsQR(ctx.getImageData(0, 0, size, size).data, size, size, {
+  const v = $("scan");
+  const w = v.videoWidth,
+    h = v.videoHeight;
+  if (!w || !h || v.readyState < 2) return;
+  // Preserve the vertical field of view. A front camera sits above its display.
+  const ratio = Math.min(1, 1080 / Math.min(w, h), 1920 / Math.max(w, h));
+  const width = Math.round(w * ratio),
+    height = Math.round(h * ratio);
+  if (frame.width !== width || frame.height !== height) {
+    frame.width = width;
+    frame.height = height;
+  }
+  ctx.drawImage(v, 0, 0, width, height);
+  const qr = jsQR(ctx.getImageData(0, 0, width, height).data, width, height, {
     inversionAttempts: "dontInvert",
-  })?.data;
+  });
+  if (qr?.binaryData?.[0] !== 81 || qr.binaryData[1] !== 50) return;
+  return "V2." + btoa(String.fromCharCode(...qr.binaryData.slice(2)));
 }

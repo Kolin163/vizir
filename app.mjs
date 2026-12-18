@@ -1,5 +1,5 @@
 import { Peer } from "./peer.mjs";
-import { id, decode, collector } from "./link.mjs";
+import { id, decode, comparison } from "./link.mjs";
 import { $, draw, readQR } from "./ui.mjs";
 const media = navigator.mediaDevices,
   view = $("view"),
@@ -20,7 +20,6 @@ let role = "",
   peer,
   scanTrack,
   scanner,
-  animation,
   photoURL,
   lock,
   modal = "",
@@ -98,7 +97,6 @@ for (const el of document.querySelectorAll("[data-open]"))
 function stopScan(hold = false) {
   scanVersion++;
   clearInterval(scanner);
-  clearInterval(animation);
   if (!hold) {
     if (scanTrack && scanTrack !== track) scanTrack.stop();
     scanTrack = null;
@@ -192,7 +190,9 @@ const startButton = $("start").innerHTML;
 function releaseCodes() {
   $("code").value = "";
   $("qr").width = 0;
-  for (const key of ["action", "transfer", "counter", "prev", "next"])
+  $("outCode").value = "";
+  $("compare").textContent = "";
+  for (const key of ["action", "transfer", "switchScan", "outCopy"])
     $(key).onclick = null;
 }
 $("leave").onclick = () => end();
@@ -200,7 +200,7 @@ $("camera").onclick = () => {
   if (enter("camera")) supported ? open("sources") : select(false);
 };
 $("monitor").onclick = () => {
-  if (enter("monitor")) receive();
+  if (enter("monitor")) scanForAnswerOrOffer();
 };
 $("source").onclick = () => open("sources");
 $("screen").disabled = !supported;
@@ -233,6 +233,29 @@ $("play").onclick = () =>
     .play()
     .then(() => ($("play").hidden = true))
     .catch(() => note("Повторите запуск видео"));
+function attachSource(t, screen) {
+  track = t;
+  display = screen;
+  t.onended = () => {
+    if (t === track) end("Захват завершён. Откройте источник заново.");
+  };
+  t.onmute = () => {
+    if (t === track && peer?.live)
+      end("Источник приостановил видео. Подключитесь заново.");
+  };
+  show(t);
+  if (
+    !screen &&
+    t.getSettings().facingMode &&
+    t.getSettings().facingMode !== facing
+  ) {
+    facing = t.getSettings().facingMode;
+    note("Выбранная камера недоступна. Браузер выбрал другой объектив.");
+  }
+  $("flip").hidden = $("snap").hidden = $("tools").hidden = screen;
+  $("source").textContent = screen ? "Экран" : "Камера";
+  $("metrics").textContent = sourceSettings();
+}
 async function select(screen) {
   const v = ++version;
   hide();
@@ -252,27 +275,7 @@ async function select(screen) {
       return;
     }
     old?.stop();
-    track = t;
-    display = screen;
-    t.onended = () => {
-      if (t === track) end("Захват завершён. Откройте источник заново.");
-    };
-    t.onmute = () => {
-      if (t === track && peer?.live)
-        end("Источник приостановил видео. Подключитесь заново.");
-    };
-    show(t);
-    if (
-      !screen &&
-      t.getSettings().facingMode &&
-      t.getSettings().facingMode !== facing
-    ) {
-      facing = t.getSettings().facingMode;
-      note("Выбранная камера недоступна. Браузер выбрал другой объектив.");
-    }
-    $("flip").hidden = $("snap").hidden = $("tools").hidden = screen;
-    $("source").textContent = screen ? "Экран" : "Камера";
-    $("metrics").textContent = sourceSettings();
+    attachSource(t, screen);
     await peer?.replace(t);
     await tune();
   } catch (e) {
@@ -474,175 +477,206 @@ function makePeer(sid) {
   peer = p;
   return p;
 }
-function pairUI(heading, guide, mode = "", action = "", fn = null) {
-  stopScan(role === "monitor" && !!scanTrack && !mode);
+function pairUI(heading, guide, mode = "wait") {
   open("pair");
   $("heading").textContent = heading;
   $("guide").textContent = guide;
-  $("reader").hidden = mode !== "read";
-  $("showCode").hidden = mode !== "show";
-  $("manual").hidden = !mode;
+  $("showCode").hidden = mode !== "offer" && mode !== "answer";
+  $("reader").hidden = mode !== "read" && mode !== "offer";
+  $("action").hidden = true;
+  $("compare").hidden = true;
+  $("manual").hidden = mode === "wait";
   $("manual").open = false;
-  $("action").hidden = !action;
-  $("action").textContent = action;
-  $("action").onclick = fn;
+  $("outgoing").hidden = mode === "read";
+  $("incoming").hidden = mode === "answer";
   $("code").value = "";
-  $("code").readOnly = mode === "show";
-  $("code").placeholder = "Вставьте код с другого iPhone";
-  $("transfer").textContent =
-    mode === "show" ? "Скопировать код" : "Принять код";
+  $("pair").dataset.mode = mode;
 }
-const num = (sid) => sid.slice(0, 6).toUpperCase();
-async function present(p) {
-  try {
-    const code = await p.localCode();
-    if (peer !== p || p.live) return;
-    const cam = p.camera;
-    pairUI(
-      (cam ? "Запрос" : "Ответ") + " · " + num(p.sid),
-      cam
-        ? "Покажите серию QR монитору. Дождитесь, пока он покажет ответ."
-        : "На первом iPhone нажмите «Считать ответ» и наведите камеру на эти коды.",
-      "show",
-      cam ? "Считать ответ" : "",
-      () => receive(),
-    );
-    $("code").value = code.text;
-    $("transfer").onclick = () => copy(code.text);
-    const frames = code.frames;
-    let i = 0,
-      auto = true;
-    function render(step) {
-      i = (i + step + frames.length) % frames.length;
-      draw(frames[i]);
-      $("counter").textContent =
-        (auto ? "Ⅱ  " : "▶  ") + (i + 1) + " из " + frames.length;
-    }
-    $("prev").onclick = () => {
-      auto = false;
-      render(-1);
-    };
-    $("next").onclick = () => {
-      auto = false;
-      render(1);
-    };
-    $("counter").onclick = () => {
-      auto = !auto;
-      render(0);
-    };
-    render(0);
-    animation = setInterval(() => {
-      if (auto) render(1);
-    }, 1000);
-  } catch (e) {
-    if (peer === p) end(message(e));
+function showCode(code) {
+  $("outCode").value = code.text;
+  $("outCopy").onclick = () => copy(code.text);
+  if (code.qr) {
+    try {
+      draw(code.qr);
+      return;
+    } catch {}
   }
+  $("showCode").hidden = true;
+  $("guide").textContent =
+    "Данные не поместились в один QR. Используйте копирование.";
+  $("manual").open = true;
 }
-$("start").onclick = () => {
-  if (peer) return end();
-  try {
-    pairUI("Готовим запрос", "Собираем адреса локальной сети…");
-    present(makePeer(id()));
-  } catch (e) {
-    end(message(e));
-  }
-};
-async function receive() {
-  let collect = collector();
-  const cam = role === "camera",
+function compare(number) {
+  $("compare").textContent = number;
+  $("compare").hidden = false;
+}
+async function scanForAnswerOrOffer(code) {
+  const camera = role === "camera",
     v = version;
   pairUI(
-    cam ? "Ответ монитора" : "Найти камеру",
-    cam
-      ? "Наведите камеру на коды монитора."
-      : "На первом iPhone нажмите «Подключить монитор». Снимите всю серию QR.",
-    "read",
+    camera ? "Соединить с монитором" : "Найти камеру",
+    "Поверните iPhone экранами друг к другу. Держите их параллельно на расстоянии 15–25 см.",
+    camera ? "offer" : "read",
   );
-  const token = scanVersion;
-  $("progress").textContent = "Ожидаем доступ к камере…";
-  $("scan").hidden = false;
-  let pending = false;
+  if (camera) showCode(code);
+  let busy = false;
+  const stale = () => version !== v || modal !== "pair";
   async function accept(value) {
-    if (pending || token !== scanVersion) return;
-    pending = true;
+    if (busy || stale()) return;
+    busy = true;
+    let data;
     try {
-      const { sid, desc } = await decode(
-        value,
-        cam ? "answer" : "offer",
-        peer?.sid,
-      );
-      if (token !== scanVersion) return;
-      pairUI(
-        "Сессия " + num(sid),
-        "Сверьте номер на обоих экранах. " +
-          (cam
-            ? "После проверки сети этот монитор получит видео."
-            : "Разрешите соединение с этой камерой."),
-        "",
-        cam ? "Начать передачу" : "Подтвердить",
-        async () => {
+      data = await decode(value, camera ? "answer" : "offer", peer?.sid);
+    } catch (e) {
+      if (!stale()) note(message(e));
+      busy = false;
+      return;
+    }
+    if (stale()) return;
+    stopScan(!camera);
+    const { sid, desc } = data;
+    const received = value.replace(/\s/g, "");
+    try {
+      if (!camera) {
+        pairUI("Камера найдена", "Подождите, не меняя положения телефонов…");
+        const p = makePeer(sid);
+        await p.remoteDescription(desc);
+        const answer = await p.localCode();
+        const number = await comparison(received, answer.text);
+        if (stale() || peer !== p) return;
+        stopScan();
+        pairUI(
+          "Ответ монитора",
+          "Не двигайте телефоны, пока на камере не появятся эти же цифры.",
+          "answer",
+        );
+        showCode(answer);
+        compare(number);
+      } else {
+        pairUI("Монитор найден", "Возвращаем выбранную камеру…");
+        const number = await comparison(code.text, received);
+        if (stale()) return;
+        if (!display && track?.readyState !== "live") {
+          const stream = await media.getUserMedia({
+            video: resumeConstraints || constraints(),
+            audio: false,
+          });
+          const restored = stream.getVideoTracks()[0];
+          if (stale()) {
+            restored.stop();
+            return;
+          }
+          attachSource(restored, false);
+        }
+        if (stale()) return;
+        pairUI(
+          "Монитор найден",
+          "Сверьте цифры на обоих экранах. Если они совпадают, разрешите передачу.",
+        );
+        compare(number);
+        $("action").hidden = false;
+        $("action").textContent = "Начать передачу";
+        $("action").onclick = async () => {
+          if (stale()) return;
           pairUI(
             "Проверка сети",
-            cam
-              ? "Ждём подтверждения локального маршрута с обоих устройств…"
-              : "Готовим ответ для камеры…",
+            "Проверяем локальное соединение с монитором…",
           );
           try {
-            const p = cam ? peer : makePeer(sid);
-            await p.remoteDescription(desc);
-            if (!cam && peer === p) await present(p);
+            await peer.remoteDescription(desc);
           } catch (e) {
-            if (v === version) end(message(e));
+            if (!stale()) end(message(e));
           }
-        },
-      );
+        };
+      }
     } catch (e) {
-      pending = false;
-      collect = collector();
-      note(message(e));
+      if (!stale()) end(message(e));
     }
   }
   $("transfer").onclick = () => accept($("code").value);
-  try {
-    const t =
-      cam && !display
-        ? track
-        : (
-            await media.getUserMedia({
-              video: {
-                facingMode: { ideal: "environment" },
-                width: { ideal: 1280 },
-                height: { ideal: 960 },
-              },
-              audio: false,
-            })
-          ).getVideoTracks()[0];
-    if (token !== scanVersion) {
-      if (t !== track) t.stop();
-      return;
-    }
-    scanTrack = t;
-    $("scan").srcObject = new MediaStream([t]);
-    await $("scan").play();
-    if (token !== scanVersion) return;
-    $("progress").textContent = "Уместите код целиком в рамку";
-    scanner = setInterval(() => {
-      const str = readQR();
-      if (!str) return;
-      const status = collect(str);
-      if (status) {
-        $("progress").textContent =
-          "Получено " + status.done + " из " + status.n;
-        if (status.text) accept(status.text);
+  const resumeConstraints = track
+    ? { ...constraints(), ...track.getConstraints() }
+    : null;
+  async function scan(front) {
+    stopScan();
+    const token = scanVersion;
+    const done = () => token !== scanVersion || stale();
+    $("switchScan").disabled = true;
+    $("progress").textContent = "Запускаем сканер…";
+    $("scan").hidden = false;
+    try {
+      const face = front ? "user" : "environment";
+      let t;
+      if (
+        camera &&
+        !display &&
+        track?.readyState === "live" &&
+        (track.getSettings().facingMode || facing) === face
+      )
+        t = track;
+      else {
+        // iOS commonly allows only one active lens. Restore it before consent.
+        if (camera && !display) {
+          track?.stop();
+          view.srcObject = null;
+        }
+        const stream = await media.getUserMedia({
+          video: {
+            facingMode: { ideal: face },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 24 },
+          },
+          audio: false,
+        });
+        t = stream.getVideoTracks()[0];
+        if (done()) {
+          t.stop();
+          return;
+        }
       }
-    }, 160);
-  } catch (e) {
-    if (token !== scanVersion) return;
-    $("progress").textContent = message(e) + " Доступен ручной ввод.";
-    $("scan").hidden = true;
-    $("manual").open = true;
+      scanTrack = t;
+      $("scan").srcObject = new MediaStream([t]);
+      await $("scan").play();
+      if (done()) return;
+      $("progress").textContent =
+        (t.getSettings().facingMode || face) === "user"
+          ? "Ищу QR фронтальной камерой…"
+          : "Наведите заднюю камеру на QR";
+      scanner = setInterval(() => {
+        if (busy || done()) return;
+        const text = readQR();
+        if (text) accept(text);
+      }, 190);
+    } catch (e) {
+      if (done()) return;
+      $("progress").textContent = message(e);
+      $("scan").hidden = true;
+      $("manual").open = true;
+    } finally {
+      if (!done()) {
+        $("switchScan").disabled = false;
+        $("switchScan").textContent = front
+          ? "Задняя камера"
+          : "Фронтальная камера";
+        $("switchScan").onclick = () => scan(!front);
+      }
+    }
   }
+  await scan(true);
 }
+$("start").onclick = async () => {
+  if (peer) return end();
+  const v = version;
+  try {
+    pairUI("Подключение", "Готовим QR для монитора…");
+    const p = makePeer(id());
+    const offer = await p.localCode();
+    if (peer === p) await scanForAnswerOrOffer(offer);
+  } catch (e) {
+    if (v === version) end(message(e));
+  }
+};
 async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -766,8 +800,7 @@ function updateStats(stats) {
     .join(" · ");
   if (cam && peer?.live) {
     const poor =
-      feedback?.fractionLost > 0.05 ||
-      pair?.currentRoundTripTime > 0.22;
+      feedback?.fractionLost > 0.05 || pair?.currentRoundTripTime > 0.22;
     peer.badSamples = poor ? (peer.badSamples || 0) + 1 : 0;
     good = poor ? 0 : good + 1;
     if (
@@ -785,6 +818,7 @@ function updateStats(stats) {
 function report() {
   const yes = (x) => (x ? "Да" : "Нет");
   const data = {
+    Версия: "2.0.0",
     WebRTC: yes(window.RTCPeerConnection),
     getDisplayMedia: yes(supported),
     getUserMedia: yes(media?.getUserMedia),

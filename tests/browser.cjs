@@ -35,6 +35,7 @@ async function runTest(run) {
   let b;
   try {
     b = await chromium.launch({
+      ...(process.argv.includes("--chrome") ? { channel: "chrome" } : {}),
       args: [
         "--use-fake-device-for-media-stream",
         "--use-fake-ui-for-media-stream",
@@ -107,6 +108,13 @@ runTest(async (page) => {
   await a.click("#dismiss");
   await a.click("#start");
   await a.waitForSelector("#qr");
+  console.log(
+    "Размер QR запроса",
+    await a.evaluate(
+      () => atob(document.querySelector("#outCode").value.slice(3)).length + 2,
+    ),
+  );
+
   async function scan(receiver, reverse) {
     await receiver.waitForFunction(
       () => document.querySelector("#scan").readyState >= 2,
@@ -120,33 +128,44 @@ runTest(async (page) => {
       );
       // The QR source is synthetic. WebRTC and stats are unmodified.
       const buf = document.createElement("canvas");
-      buf.width = buf.height = 720;
+      buf.width = 750;
+      buf.height = 1130;
       input.srcObject = buf.captureStream(12);
       const timer = setInterval(() => {
         if (!input.srcObject) {
           clearInterval(timer);
           return;
         }
-        buf.getContext("2d").drawImage(src, 0, 0, 720, 720);
+        const g = buf.getContext("2d");
+        g.fillStyle = "#141414";
+        g.fillRect(0, 0, 750, 1130);
+        g.drawImage(src, 210, 620, 330, 330);
       }, 80);
     }, reverse);
     await receiver.waitForFunction(
-      () => document.querySelector("#heading").textContent.includes("Сессия"),
+      () => /^\d{5}$/.test(document.querySelector("#compare").textContent),
       null,
       { timeout: 16000 },
     );
-    console.log("scan", await receiver.textContent("#progress"));
-    await receiver.click("#action");
+    console.log("QR считан", reverse ? "камерой" : "монитором");
   }
   await a.evaluate(() => (frame.style.visibility = "visible"));
   await b.click("#monitor");
   await scan(b, false);
   await b.waitForSelector("#qr");
   await a.evaluate(() => (frame.style.visibility = "hidden"));
-  await a.click("#action");
   await scan(a, true);
+  assert.equal(
+    await a.textContent("#compare"),
+    await b.textContent("#compare"),
+  );
+  assert.equal(
+    await b.evaluate(() => document.querySelector("#view").videoWidth),
+    0,
+  );
+  await a.click("#action");
   await b
-    .waitForSelector("#state.active", { timeout: 38000 })
+    .waitForSelector("#state.active", { timeout: 46000 })
     .catch(async (e) => {
       console.log(
         "end",

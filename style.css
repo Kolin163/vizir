@@ -406,13 +406,52 @@ dd {
   image-rendering: pixelated;
   width: min(100%, 46dvh);
 }
-#showCode .row {
-  justify-content: center;
-  margin: 10px 0;
+#compare {
+  display: block;
+  color: var(--gold);
+  font-size: clamp(32px, 9vw, 44px);
+  font-weight: 650;
+  letter-spacing: 0.15em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  padding: 8px 0;
 }
-#counter {
-  min-width: 132px;
+#pair {
+  text-align: center;
+}
+#pair[data-mode="offer"] #scan {
+  width: 72px;
+  height: 72px;
+}
+#pair[data-mode="offer"] .scanLine {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+#pair[data-mode="offer"] .scanLine > div {
+  flex: 1;
+}
+#switchScan {
   font-size: 14px;
+  padding: 8px 13px;
+}
+#pair #progress {
+  margin: 8px 0;
+}
+#showCode {
+  margin-bottom: 10px;
+}
+#manual textarea {
+  margin-top: 12px;
+  font-size: 16px;
+}
+#pair[data-mode="offer"] #qr,
+#pair[data-mode="answer"] #qr {
+  width: min(100%, 47dvh);
+}
+dialog:has(#pair:not([hidden]) #showCode:not([hidden])) {
+  margin-top: var(--top);
 }
 #guide {
   color: #eee;
@@ -502,31 +541,40 @@ summary {
   footer {
     padding: 0;
   }
-  #pair:has(#showCode:not([hidden])),
-  #pair:has(#reader:not([hidden])) {
+  #pair:not([data-mode="wait"]) {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    column-gap: 12px;
     align-items: center;
   }
-  #showCode,
-  #reader {
+  #pair #showCode,
+  #pair[data-mode="read"] #reader {
     grid-column: 1;
-    grid-row: 1/4;
+    grid-row: 1/5;
   }
   dialog:has(#pair:not([hidden])) {
     width: min(640px, 95vw);
   }
-  #showCode .row {
-    gap: 3px;
-    margin: 5px 0;
-  }
-  #counter {
-    min-width: 0;
-  }
   #qr,
   #scan {
-    max-height: 48dvh;
+    max-height: 53dvh;
+  }
+  #pair[data-mode="read"] .scanLine {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #pair[data-mode="read"] #scan {
+    width: 53%;
+  }
+  #pair #manual {
+    grid-column: 2;
+  }
+  #pair #guide {
+    margin: 0 0 6px;
+  }
+  #pair #compare {
+    font-size: 28px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
